@@ -1215,6 +1215,7 @@ class BossWorkerPoolClient(BossWorkerHealth):
                     state = self._health_records.get(worker_id, {}).get("state", "healthy")
                 statuses[worker_id] = {
                     "verification": dict(self._health_records.get(worker_id, {})),
+                    "paused": worker_id in getattr(self, "_control_disabled", set()),
                     "state": state,
                     "in_flight": self._in_flight.get(worker_id, 0),
                     "cooldown_remaining_seconds": (
@@ -1252,11 +1253,17 @@ class BossWorkerPoolClient(BossWorkerHealth):
     def _acquire_worker(self, *, exclude: set[str]) -> Optional[Any]:
         now = time.monotonic()
         with self._lock:
+            if getattr(self, "_control_paused", False):
+                return None
             worker_count = len(self._workers)
             for offset in range(worker_count):
                 index = (self._cursor + offset) % worker_count
                 worker = self._workers[index]
                 worker_id = self._worker_id(worker)
+                if worker_id in getattr(self, "_control_disabled", set()):
+                    continue
+                if self._proxy_status(getattr(worker, "proxy_id", None)).get("state") in {"unhealthy", "disabled", "cooldown"}:
+                    continue
                 if worker_id in exclude:
                     continue
                 if worker_id in self._recovering or worker_id in self._login_required or worker_id in self._unverified or self._in_flight.get(worker_id, 0):
@@ -1275,8 +1282,14 @@ class BossWorkerPoolClient(BossWorkerHealth):
     def _has_available_worker(self, *, exclude: set[str]) -> bool:
         now = time.monotonic()
         with self._lock:
+            if getattr(self, "_control_paused", False):
+                return False
             for worker in self._workers:
                 worker_id = self._worker_id(worker)
+                if worker_id in getattr(self, "_control_disabled", set()):
+                    continue
+                if self._proxy_status(getattr(worker, "proxy_id", None)).get("state") in {"unhealthy", "disabled", "cooldown"}:
+                    continue
                 if worker_id in exclude:
                     continue
                 if worker_id in self._recovering or worker_id in self._login_required or worker_id in self._unverified or self._in_flight.get(worker_id, 0):
@@ -1362,7 +1375,7 @@ class BossWorkerPoolClient(BossWorkerHealth):
 
     async def _recover_worker(self, worker_id: str, exc: BossAccessLimitedError) -> bool:
         if (
-            not self._recover_failed_workers
+            getattr(self, "_control_paused", False) or not self._recover_failed_workers
             or self._proxy_pool is None
             or self._runtime_manager is None
         ):
@@ -1429,6 +1442,8 @@ class BossWorkerPoolClient(BossWorkerHealth):
             recovery_text = f"{exc} {recovery_exc}"
             if _boss_access_error_kind(recovery_exc) in {"login_required", "account_restricted"}:
                 self._record_login_required(worker_id, reason=recovery_text)
+            else:
+                self._quarantine_worker(worker_id, recovery_exc)
             logger.warning(
                 "[boss-worker-pool] worker=%s 自愈换代理失败：%s",
                 worker_id,
@@ -1542,13 +1557,20 @@ def _configured_boss_workers() -> List[BossZhipinClient]:
         "BOSS_ZHIPIN_PROXY_POOL_FILE",
         "BOSS_ZHIPIN_PROXY_POOL_FILE",
     )
+    from services.boss_control.files import ACTIVE, RUNTIME, read_json, pool_entries
+    managed = read_json(ACTIVE, {})
+    if managed:
+        workers_config = managed["snapshot"]["workers"]
+        proxy_pool_config = pool_entries(managed["snapshot"])
     _configured_proxy_pool = (
         BossProxyPool(
             proxy_pool_config,
             default_cooldown_seconds=_settings.BOSS_ZHIPIN_PROXY_COOLDOWN_MINUTES * 60,
-            health_checker=_boss_proxy_health_checker(),
-            selection_strategy=_settings.BOSS_ZHIPIN_PROXY_SELECTION_STRATEGY,
+            health_checker=None if managed else _boss_proxy_health_checker(),
+            selection_strategy=managed.get("snapshot", {}).get("strategy", _settings.BOSS_ZHIPIN_PROXY_SELECTION_STRATEGY),
             recent_avoid_count=_settings.BOSS_ZHIPIN_PROXY_RECENT_AVOID_COUNT,
+            state_path=RUNTIME / "proxy-state.json" if managed else None,
+            revision=managed.get("revision"),
         )
         if proxy_pool_config
         else None
@@ -1593,7 +1615,7 @@ def _configured_boss_workers() -> List[BossZhipinClient]:
             raise ValueError(f"BOSS_ZHIPIN_WORKERS profile_id/account_id 重复: {profile_id}")
         seen_profiles.add(profile_id)
         if _configured_proxy_pool is not None:
-            lease = _configured_proxy_pool.lease_for_worker(
+            lease = _configured_proxy_pool.restored_lease(worker_id) or _configured_proxy_pool.lease_for_worker(
                 worker_id,
                 requested_proxy_id=proxy_id,
                 requested_proxy_url=proxy_url,
@@ -1658,4 +1680,7 @@ def get_boss_client():
             if workers
             else BossWorkerPoolClient([BossZhipinClient()], health_file=_PROJECT_ROOT / _settings.BOSS_ZHIPIN_WORKER_STATE_ROOT / "health" / "workers.json")
         )
+        from services.boss_control.files import RUNTIME, read_json
+        _shared_client._control_paused = bool(read_json(RUNTIME / "maintenance.json", {}).get("maintenance"))
+        _shared_client._control_disabled = set(read_json(RUNTIME / "paused-workers.json", []))
     return _shared_client

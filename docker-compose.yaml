@@ -14,7 +14,7 @@ services:
     ports:
       # 仅绑定到本机回环，避免数据库直接暴露到外网
       # 格式: <HOST_IP>:<HOST_PORT>:<CONTAINER_PORT>
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DB_PORT:-5439}:5432"
     volumes:
       # 数据持久化配置，将数据存储在宿主机的 ./volumes 目录下
       - ./volumes/db_data:/var/lib/postgresql/data

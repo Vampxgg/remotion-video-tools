@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>BOSS · 代理控制台</title>
+  <link rel="icon" href="/assets/assets/icons/network.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/css/base.css">
+  <link rel="stylesheet" href="/assets/css/layout.css">
+  <link rel="stylesheet" href="/assets/css/components.css">
+  <script type="module" src="/assets/js/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview"><span class="brand-icon">B</span><span>BOSS <small>代理控制台</small></span></a>
+    <div class="nav-label">工作空间</div><nav id="navigation" aria-label="主导航"></nav>
+    <div class="sidebar-footer"><span class="dot"></span> 本机独立服务<br><small>127.0.0.1 : 2927</small></div>
+  </aside>
+  <main>
+    <header><div><div class="eyebrow">NETWORK OPERATIONS</div><h1 id="page-title">运行总览</h1></div><div id="connection" class="pill">连接中</div></header>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="content" aria-label="页面内容"><div class="empty">正在连接本机控制服务…</div></section>
+    <footer>配置、检测与账号状态分开管理。出口 IP 为最近一次检测结果。</footer>
+  </main>
+  <div id="toast" role="alert" aria-live="assertive" hidden></div>
+</body>
+</html>

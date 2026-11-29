@@ -11,6 +11,7 @@ from alembic import context
 sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(__file__), '..')))
 
 from db.models import Base  # noqa: E402  (路径注入后再 import)
+import db.boss_control_models  # noqa: F401,E402
 from utils.settings import settings  # noqa: E402  (settings 单点入口，已在内部 load_dotenv)
 
 # this is the Alembic Config object, which provides

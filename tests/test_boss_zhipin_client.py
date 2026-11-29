@@ -70,7 +70,11 @@ class _FakeTab:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_boss_proxy_file_settings(monkeypatch):
+def _isolate_boss_proxy_file_settings(monkeypatch, tmp_path):
+    # Managed configuration takes precedence over env settings; never read or
+    # persist real proxy leases from a unit test.
+    monkeypatch.setattr("services.boss_control.files.ACTIVE", tmp_path / "active.json")
+    monkeypatch.setattr("services.boss_control.files.RUNTIME", tmp_path / "runtime")
     monkeypatch.setattr(
         "services.boss_zhipin_client._settings.BOSS_ZHIPIN_PROXY_POOL_FILE",
         None,

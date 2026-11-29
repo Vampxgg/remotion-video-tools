@@ -1,0 +1,1 @@
+export const state={page:'overview',overview:{},proxies:{nodes:[],workers:[]},workers:{expected:[],runtime:null},history:{operations:[],revisions:[],imports:[],events:[]},checks:[],candidate:null,selected:new Set(),search:'',filter:'all',operation:null};

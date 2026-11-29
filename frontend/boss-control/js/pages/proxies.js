@@ -1,0 +1,16 @@
+import {el,panel,button,status,pill,time} from '../components/ui.js';
+import {paginatedTable,resetPagination} from '../components/pagination.js';
+import {state} from '../state.js';
+import {post} from '../api.js';
+export function render(ctx){
+ const all=state.proxies.nodes,ips=new Map();for(const n of all){const ip=n.check?.egress_ip;if(ip)ips.set(ip,(ips.get(ip)||0)+1);}
+ const filtered=all.filter(n=>(!state.search||[n.name,n.id,n.check?.egress_ip].join(' ').toLowerCase().includes(state.search.toLowerCase()))&&(state.filter==='all'||state.filter==='enabled'&&n.enabled||state.filter==='duplicate'&&(ips.get(n.check?.egress_ip)||0)>1||state.filter==='failed'&&n.check?.network==='failed'));
+ const search=el('input',{type:'search',placeholder:'搜索节点、代理 ID、出口 IP',value:state.search,onchange:e=>{state.search=e.target.value;resetPagination('proxies');ctx.render();}});
+ const filter=el('select',{onchange:e=>{state.filter=e.target.value;resetPagination('proxies');ctx.render();}},[['all','全部节点'],['enabled','已启用'],['failed','检测失败'],['duplicate','相同出口']].map(([v,t])=>el('option',{value:v},t)));filter.value=state.filter;
+ const strategy=el('select',{onchange:async e=>{try{state.candidate=await post('/proxies/edit',{expected_version:state.proxies.revision,strategy:e.target.value});ctx.navigate('imports');}catch(error){ctx.toast(error.message);}}},[['ordered','按顺序'],['random','随机'],['round_robin','轮询']].map(([v,t])=>el('option',{value:v},t)));strategy.value=state.proxies.strategy;
+ async function edit(enabled){if(!state.selected.size)throw new Error('请先勾选节点');state.candidate=await post('/proxies/edit',{expected_version:state.proxies.revision,node_ids:[...state.selected],enabled});ctx.navigate('imports');}
+ return panel('代理节点',el('div',{class:'toolbar'},search,filter,el('span',{class:'spacer'}),el('label',{},'分配策略',strategy)),
+ el('div',{class:'toolbar'},button('网络与出口检测',()=>ctx.queue('/checks',{node_ids:[...state.selected]}),'primary'),button('检测 BOSS 首页',()=>ctx.queue('/checks',{node_ids:[...state.selected],target:true})),button('启用所选',()=>edit(true)),button('禁用所选',()=>edit(false)),el('small',{},`已选 ${state.selected.size} · 未勾选时检测全部节点`)),
+ paginatedTable({key:'proxies',label:'代理节点',pageSize:30,items:filtered,headers:rows=>[el('input',{type:'checkbox','aria-label':'选择本页',checked:rows.length>0&&rows.every(n=>state.selected.has(n.id)),onchange:e=>{for(const n of rows)e.target.checked?state.selected.add(n.id):state.selected.delete(n.id);ctx.render();}}),'节点 / 协议','端口','启用','网络 / 目标站','出口 IP','检测时间','详情'],row:n=>[
+ el('input',{type:'checkbox','aria-label':'选择 '+n.name,checked:state.selected.has(n.id),onchange:e=>{e.target.checked?state.selected.add(n.id):state.selected.delete(n.id);ctx.render();}}),el('div',{},el('strong',{},n.name),el('small',{},n.id+' · '+n.protocol)),n.port,pill(n.enabled?'启用':'禁用',n.enabled?'good':''),el('div',{},status(n.check?.network_state),el('small',{},status(n.check?.target))),el('div',{},n.check?.egress_ip||'—',(ips.get(n.check?.egress_ip)||0)>1?el('small',{},'共享出口 · '+ips.get(n.check.egress_ip)+' 个节点'):null),el('div',{},time(n.check?.checked_at),el('small',{},n.check?.latency_ms!=null?n.check.latency_ms+' ms':'')),button('查看',()=>{ctx.toast(`${n.name} | 来源：${n.source||'导入'} | 网络：${n.check?.network||'未检测'} | 最近错误：${n.check?.error||'无'}`);})]}));
+}

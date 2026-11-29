@@ -11,6 +11,9 @@ from __future__ import annotations
 import time
 import threading
 import random
+import json
+import os
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -42,6 +45,10 @@ class _ProxyEntry:
     last_error: Optional[str] = None
     unhealthy: bool = False
     health_checked: bool = False
+    health_checked_at: float = 0
+    fingerprint: str = ""
+    egress_ip: Optional[str] = None
+    egress_checked_at: float = 0
 
     def to_lease(self) -> ProxyLease:
         return ProxyLease(
@@ -67,8 +74,12 @@ class BossProxyPool:
         selection_strategy: str = "ordered",
         recent_avoid_count: int = 0,
         random_choice: Optional[Callable[[List[_ProxyEntry]], _ProxyEntry]] = None,
+        state_path: Optional[Path] = None,
+        revision: Optional[str] = None,
     ) -> None:
         self._default_cooldown_seconds = max(1, int(default_cooldown_seconds))
+        self._state_path = state_path
+        self._revision = revision
         self._health_checker = health_checker
         strategy = str(selection_strategy or "ordered").strip().lower()
         if strategy not in {"ordered", "random", "round_robin"}:
@@ -110,8 +121,64 @@ class BossProxyPool:
                 group=item.get("group"),
                 kind=kind,
                 enabled=enabled,
+                fingerprint=str(item.get("fingerprint") or local_proxy_url),
             )
             self._entries[proxy_id] = entry
+        self._restore_state()
+
+    def _restore_state(self) -> None:
+        if self._state_path is None or not self._state_path.exists():
+            return
+        try:
+            saved = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return
+        for proxy_id, record in saved.get("entries", {}).items():
+            entry = self._entries.get(proxy_id)
+            if entry is None or record.get("fingerprint") != entry.fingerprint:
+                continue
+            remaining = record.get("retry_at", 0) - time.time()
+            entry.cooldown_until = time.monotonic() + remaining if remaining > 0 else None
+            entry.egress_ip = record.get("egress_ip")
+            entry.egress_checked_at = record.get("egress_checked_at", 0)
+            entry.unhealthy = bool(record.get("unhealthy"))
+            worker = record.get("worker")
+            if saved.get("revision") == self._revision and worker and entry.enabled:
+                entry.lease_worker_id = worker
+                self._worker_leases[worker] = proxy_id
+
+    def _save_state(self) -> None:
+        if self._state_path is None:
+            return
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        entries = {key: {"fingerprint": e.fingerprint, "worker": e.lease_worker_id,
+                         "retry_at": time.time() + max(0, (e.cooldown_until or 0) - time.monotonic()),
+                         "egress_ip": e.egress_ip, "egress_checked_at": e.egress_checked_at,
+                         "unhealthy": e.unhealthy} for key, e in self._entries.items()}
+        temp = self._state_path.with_suffix(".tmp")
+        temp.write_text(json.dumps({"revision": self._revision, "entries": entries}), encoding="utf-8")
+        os.replace(temp, self._state_path)
+
+    def restored_lease(self, worker_id: str) -> Optional[ProxyLease]:
+        with self._lock:
+            key = self._worker_leases.get(worker_id)
+            return self._entries[key].to_lease() if key else None
+
+    def update_evidence(self, evidence: Dict[str, Dict[str, Any]]) -> None:
+        with self._lock:
+            for key, record in evidence.items():
+                entry = self._entries.get(key)
+                if entry is None or record.get("fingerprint") != entry.fingerprint:
+                    continue
+                state = record.get("network_state")
+                if state in {"healthy", "unhealthy"}:
+                    entry.unhealthy = state == "unhealthy"
+                    entry.health_checked = True
+                    entry.health_checked_at = time.monotonic()
+                entry.egress_ip = record.get("egress_ip") or entry.egress_ip
+                if record.get("egress_ip"):
+                    entry.egress_checked_at = time.time()
+            self._save_state()
 
     def lease_for_worker(
         self,
@@ -168,6 +235,7 @@ class BossProxyPool:
                 1, int(seconds or self._default_cooldown_seconds)
             )
             entry.last_error = reason
+            self._save_state()
 
     def release_worker(self, worker_id: str) -> Optional[ProxyLease]:
         """释放 worker 当前租约，返回被释放的代理。
@@ -185,6 +253,7 @@ class BossProxyPool:
             if entry.lease_worker_id == worker_id:
                 entry.lease_worker_id = None
                 entry.last_lease_worker_id = worker_id
+            self._save_state()
             return entry.to_lease()
 
     def reassign_worker(
@@ -250,6 +319,7 @@ class BossProxyPool:
                         else 0
                     ),
                     "last_error": entry.last_error,
+                    "egress_ip": entry.egress_ip,
                 }
             return statuses
 
@@ -262,6 +332,7 @@ class BossProxyPool:
             ]
             self._recent_proxy_ids.append(entry.proxy_id)
             self._recent_proxy_ids = self._recent_proxy_ids[-self._recent_avoid_count :]
+        self._save_state()
 
     def _assert_entry_available(
         self,
@@ -305,6 +376,16 @@ class BossProxyPool:
         ]
         if not candidates:
             return None
+        used_ips = {e.egress_ip for e in entries if e.lease_worker_id and e.egress_ip and time.time() - e.egress_checked_at < 900}
+        distinct = [e for e in candidates if e.egress_ip and time.time() - e.egress_checked_at < 900 and e.egress_ip not in used_ips]
+        if distinct:
+            # Prefer proven distinct exits without losing fallback capacity.
+            preferred = list(distinct)
+            if self._selection_strategy == "random":
+                random.shuffle(preferred)
+            for entry in preferred:
+                if self._is_entry_available(entry, check_health=True):
+                    return entry
         if self._recent_avoid_count and len(candidates) > 1:
             recent_ids = set(self._recent_proxy_ids)
             filtered = [entry for entry in candidates if entry.proxy_id not in recent_ids]
@@ -331,9 +412,10 @@ class BossProxyPool:
         return None
 
     def _refresh_health(self, entry: _ProxyEntry) -> None:
-        if entry.health_checked or self._health_checker is None:
+        if (entry.health_checked and time.monotonic() - entry.health_checked_at < 600) or self._health_checker is None:
             return
         entry.health_checked = True
+        entry.health_checked_at = time.monotonic()
         try:
             entry.unhealthy = not bool(self._health_checker(entry.local_proxy_url))
             if not entry.unhealthy and entry.last_error and entry.last_error.startswith("health_check_failed"):

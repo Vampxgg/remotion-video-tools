@@ -72,6 +72,8 @@ scripts/*
 !scripts/restart_boss_worker.ps1
 !scripts/verify_boss_worker_recovery.py
 !scripts/verify_boss_worker_isolation.py
+!scripts/start_boss_control.ps1
+!scripts/launch_boss_control.py
 
 # ===== 本地数据 / 文档产物（不入库）=====
 data.json

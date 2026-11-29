@@ -794,6 +794,40 @@ uvicorn boss_server:app --host 127.0.0.1 --port 2926 --workers 1
 的 `connect_existing()`（内部 `existing_only()`）。端口连不上时直接抛错，绝不再静默自起
 无登录、无代理的临时 profile 浏览器。
 
+#### 本机 BOSS 独立控制台
+
+控制台页面位于 `frontend/boss-control/`，由独立的 `boss_control_server.py` 提供，地址为
+`http://127.0.0.1:2927`。复用本项目 PostgreSQL 的 `DB_*`、异步 SQLAlchemy 会话及 Alembic；
+不会建立 SQLite 数据库。
+
+首次部署在项目根目录执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/start_boss_control.ps1 -Migrate
+```
+
+迁移完成后，日常省略 `-Migrate`。也可以通过 `-PythonPath` 指定已安装项目依赖的 Python。
+启动器创建一次性本地登录入口并打开浏览器；只输入地址的新会话需重新运行启动器认证。
+控制台关闭不停止采集。面板内可启动/停止采集环境、上传 YAML/JSON/TXT 节点文件、
+预览全量替换或合并、独立测试候选节点、查看出口与 BOSS 首页响应、切换 worker 绑定。
+
+导入先保存候选版本，不直接改变采集环境。应用会暂停接单，等待采集、验证、恢复及底层
+遗留执行结束；超过 300 秒可继续等待或取消。失败自动恢复旧版本；需要人工处理时保持
+维护状态，可在总览中“重试初始化 / 恢复”。首页响应不等于账号可采集。
+
+接管后，数据库保存期望配置及版本；私有目录 `secrets/boss-control/` 保存生成配置、
+服务密钥、已生效配置与恢复日志，`runtime/boss-control/` 保存运行快照、进程日志和
+一次性登录入口。不得将这两个目录挂为静态资源。原始代理文件保留，后续变更从面板导入。
+数据库不可用时只显示实时服务状态及带时间戳缓存，写操作暂停，已运行的采集继续使用
+已生效配置。采集服务保持单进程，不要对控制服务或 BOSS 服务设置多个 Uvicorn workers。
+
+自动网络巡检默认每 10 分钟执行（带抖动）；网络探测并发 5，每阶段超时 8 秒。
+BOSS 首页检测仅手动执行，并发 1、间隔至少 3 秒，不读取账号 Cookie 或发起职位采集。
+同出口节点保留并标记，自动分配优先不同出口。网络复检不会解除 BOSS 冷却或登录限制。
+
+PostgreSQL 集成测试仅在显式设置 `BOSS_CONTROL_TEST_DATABASE_URL` 时运行，目标数据库名称
+必须以 `_test` 结尾；测试会创建并清理控制台表，必须使用独立的可丢弃测试数据库。
+
 #### 9.2.3 浏览器调试端口隔离
 
 BOSS worker 独占 `9527/9528/9529`。智联 V2 主链路走 HTTP 直连，浏览器仅在 fallback

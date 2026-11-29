@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -71,6 +72,24 @@ app.add_exception_handler(RequestValidationError, validation_exception_handler)
 jobs_region.set_boss_region_search_proxy_enabled(False)
 app.include_router(boss_zhipin.router, prefix="/api", tags=["boss_zhipin"])
 app.include_router(jobs_region.router, prefix="/api", tags=["jobs_region"])
+from api.boss_control_internal import router as control_router
+app.include_router(control_router)
+
+
+@app.middleware("http")
+async def control_maintenance_gate(request, call_next):
+    from services.boss_control.boss_runtime import runtime
+    is_work = request.method == "POST" and request.url.path.startswith("/api/")
+    if not is_work:
+        return await call_next(request)
+    if runtime.maintenance:
+        return JSONResponse({"code": 503, "error": "maintenance", "message": "BOSS 正在维护，请稍后重试"},
+                            status_code=503, headers={"Retry-After": "30"})
+    runtime.requests += 1
+    try:
+        return await call_next(request)
+    finally:
+        runtime.requests -= 1
 
 
 @app.get("/health")

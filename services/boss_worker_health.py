@@ -119,6 +119,8 @@ class BossWorkerHealth:
 
     def begin_verification(self, *, manual=False, worker_id=None):
         """Return existing operations on duplicate requests; never overlap collection."""
+        if getattr(self, "_control_paused", False):
+            return self.worker_status()
         chosen = [w for w in self._workers if worker_id is None or self._worker_id(w) == worker_id]
         if not chosen:
             raise ValueError("未知 worker")

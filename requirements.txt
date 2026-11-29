@@ -13,6 +13,7 @@ beautifulsoup4
 trafilatura
 lxml
 DrissionPage
+psutil>=5.9
 
 # Database and migrations
 sqlalchemy[asyncio]
