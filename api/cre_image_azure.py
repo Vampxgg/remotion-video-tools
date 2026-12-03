@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, conint, field_validator, mode
 
 from utils.logger import setup_module_logger
 from utils.azure_models import AzureModelsConfigError, resolve_model
-from utils.gcp_credentials import get_access_token  # 共享基础设施：GCS 上传凭证
+from utils.gcp_credentials import get_gcs_access_token
 from utils.settings import settings as _settings
 from utils.responses import create_standard_response as _shared_create_standard_response
 
@@ -309,7 +309,7 @@ async def upload_to_gcs(image_data: bytes, content_type: str, folder: str = GCS_
     ext = _gcs_object_ext(content_type)
     filename = f"{folder}/{uuid.uuid4()}.{ext}"
     upload_url = GCS_UPLOAD_ENDPOINT + filename
-    auth_token = await get_access_token()
+    auth_token = await get_gcs_access_token()
     headers = {
         "Authorization": f"Bearer {auth_token}",
         "Content-Type": content_type,
@@ -588,7 +588,7 @@ async def _reference_to_file(ref: ReferenceImageInput) -> Tuple[str, bytes, str]
         bucket, _, obj = bucket_obj.partition("/")
         if not bucket or not obj:
             raise ValueError("gs_uri 格式应为 gs://bucket/object")
-        token = await get_access_token()
+        token = await get_gcs_access_token()
         dl_url = (
             f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/"
             f"{quote(obj, safe='')}?alt=media"

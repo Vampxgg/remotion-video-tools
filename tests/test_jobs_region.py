@@ -123,6 +123,33 @@ def _payload(**overrides):
 
 # ─────────────── 用例 ───────────────
 
+def test_busy_worker_does_not_trip_source_circuit(client, monkeypatch):
+    from services.boss_zhipin_client import BossWorkersBusyError
+
+    monkeypatch.setattr(jobs_region, "_boss_client", _FakeBossClient(
+        raises=BossWorkersBusyError(worker_status={"a": {"state": "healthy", "in_flight": 1}}),
+    ))
+    response = client.post("/api/jobs/region-search", json=_payload(sources=["boss_zhipin"]))
+    status = response.json()["data"]["source_status"]["boss_zhipin"]
+    assert status["error_code"] == "boss_workers_busy"
+    assert status["retryable"] is True
+    assert status["retry_after_seconds"] == 5
+    assert not jobs_region._boss_circuit.state()[0]
+    monkeypatch.setattr(jobs_region, "_boss_client", _FakeBossClient(jobs=[_boss_job()]))
+    response = client.post("/api/jobs/region-search", json=_payload(sources=["boss_zhipin"]))
+    assert response.json()["data"]["source_status"]["boss_zhipin"]["ok"] is True
+
+
+def test_circuit_deadline_includes_timezone():
+    from datetime import datetime, timezone
+
+    circuit = jobs_region._BossCircuitBreaker()
+    circuit.trip(seconds=5, reason="test")
+    _, deadline, _, _ = circuit.state()
+    parsed = datetime.fromisoformat(deadline)
+    assert parsed.tzinfo is not None
+    assert 0 < (parsed - datetime.now(timezone.utc)).total_seconds() <= 5
+
 def test_zhilian_food_industry_maps_to_native_code():
     assert zhilian_filters.build_filters(
         {"industry": "食品/饮品/烟酒制造"}

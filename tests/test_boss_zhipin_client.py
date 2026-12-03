@@ -542,6 +542,32 @@ class _SlowFakeBossWorker(_FakeBossWorker):
 
 
 @pytest.mark.asyncio
+async def test_busy_healthy_worker_is_not_reported_as_access_limited():
+    from services.boss_zhipin_client import BossWorkersBusyError
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class HeldWorker(_FakeBossWorker):
+        async def scrape_many(self, *args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await super().scrape_many(*args, **kwargs)
+
+    pool = BossWorkerPoolClient([HeldWorker("a"), _FakeBossWorker("b")])
+    pool._record_login_required("b", reason="login required")
+    first = asyncio.create_task(pool.scrape_many())
+    await entered.wait()
+    try:
+        with pytest.raises(BossWorkersBusyError):
+            await pool.scrape_many()
+        assert pool.worker_status()["a"]["state"] == "healthy"
+    finally:
+        release.set()
+        await first
+    assert (await pool.scrape_many())["summary"]["worker_id"] == "a"
+
+
+@pytest.mark.asyncio
 async def test_worker_pool_round_robins_healthy_workers():
     worker_a = _FakeBossWorker("a")
     worker_b = _FakeBossWorker("b")

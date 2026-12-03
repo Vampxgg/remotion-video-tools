@@ -60,6 +60,15 @@ _ACCESS_LIMITED_MARKERS = (
 )
 
 
+class BossWorkersBusyError(RuntimeError):
+    """Healthy workers have no free capacity; retry without opening the circuit."""
+
+    def __init__(self, *, worker_status: Dict[str, Any]) -> None:
+        super().__init__("BOSS 健康 worker 正忙，请稍后重试")
+        self.retry_after_seconds = 5
+        self.worker_status = worker_status
+
+
 class BossAccessLimitedError(RuntimeError):
     """BOSS 访问受限 / IP 异常 / 验证码 / 连续 code=37 等风控信号。
 
@@ -1113,6 +1122,14 @@ class BossWorkerPoolClient(BossWorkerHealth):
             if worker is None:
                 reason = str(last_error) if last_error else "无可用 worker"
                 status = self.worker_status()
+                if not getattr(self, "_control_paused", False) and any(
+                    w["state"] in {"healthy", "candidate"}
+                    and not w["paused"]
+                    and not w["cooldown_remaining_seconds"]
+                    and w["proxy_state"] not in {"unhealthy", "disabled", "cooldown"}
+                    for w in status.values()
+                ):
+                    raise BossWorkersBusyError(worker_status=status)
                 retry_after = self._next_retry_after_seconds()
                 if any(w["state"] in {"healthy", "candidate", "recovering", "unknown"} for w in status.values()):
                     retry_after = 5
@@ -1213,7 +1230,11 @@ class BossWorkerPoolClient(BossWorkerHealth):
                     state = "unknown"
                 else:
                     state = self._health_records.get(worker_id, {}).get("state", "healthy")
+                unavailable = self._unavailable_reason_locked(worker, now)
                 statuses[worker_id] = {
+                    "can_accept": unavailable is None,
+                    "unavailable_reason": unavailable,
+                    "observed_at": time.time(),
                     "verification": dict(self._health_records.get(worker_id, {})),
                     "paused": worker_id in getattr(self, "_control_disabled", set()),
                     "state": state,
@@ -1250,6 +1271,26 @@ class BossWorkerPoolClient(BossWorkerHealth):
             ]
         return max(1, min(remainings)) if remainings else None
 
+    def _unavailable_reason_locked(self, worker, now):
+        key = self._worker_id(worker)
+        if getattr(self, "_control_paused", False):
+            return "maintenance"
+        if key in getattr(self, "_control_disabled", set()):
+            return "paused"
+        if self._proxy_status(getattr(worker, "proxy_id", None)).get("state") in {"unhealthy", "disabled", "cooldown"}:
+            return "proxy_unavailable"
+        if key in self._recovering:
+            return "recovering"
+        if key in self._login_required:
+            return self._health_records.get(key, {}).get("reason_kind") or "login_required"
+        if key in self._unverified:
+            return "unverified"
+        if self._cooldown_until.get(key, 0) > now:
+            return "cooldown"
+        if self._in_flight.get(key, 0):
+            return "busy"
+        return None
+
     def _acquire_worker(self, *, exclude: set[str]) -> Optional[Any]:
         now = time.monotonic()
         with self._lock:
@@ -1260,20 +1301,9 @@ class BossWorkerPoolClient(BossWorkerHealth):
                 index = (self._cursor + offset) % worker_count
                 worker = self._workers[index]
                 worker_id = self._worker_id(worker)
-                if worker_id in getattr(self, "_control_disabled", set()):
+                if worker_id in exclude or self._unavailable_reason_locked(worker, now):
                     continue
-                if self._proxy_status(getattr(worker, "proxy_id", None)).get("state") in {"unhealthy", "disabled", "cooldown"}:
-                    continue
-                if worker_id in exclude:
-                    continue
-                if worker_id in self._recovering or worker_id in self._login_required or worker_id in self._unverified or self._in_flight.get(worker_id, 0):
-                    continue
-                cooldown_until = self._cooldown_until.get(worker_id)
-                if cooldown_until and cooldown_until > now:
-                    continue
-                if cooldown_until and cooldown_until <= now:
-                    self._cooldown_until.pop(worker_id, None)
-                    self._cooldown_reason.pop(worker_id, None)
+                self._cooldown_until.pop(worker_id, None)
                 self._cursor = (index + 1) % worker_count
                 self._in_flight[worker_id] = self._in_flight.get(worker_id, 0) + 1
                 return worker
@@ -1282,23 +1312,8 @@ class BossWorkerPoolClient(BossWorkerHealth):
     def _has_available_worker(self, *, exclude: set[str]) -> bool:
         now = time.monotonic()
         with self._lock:
-            if getattr(self, "_control_paused", False):
-                return False
-            for worker in self._workers:
-                worker_id = self._worker_id(worker)
-                if worker_id in getattr(self, "_control_disabled", set()):
-                    continue
-                if self._proxy_status(getattr(worker, "proxy_id", None)).get("state") in {"unhealthy", "disabled", "cooldown"}:
-                    continue
-                if worker_id in exclude:
-                    continue
-                if worker_id in self._recovering or worker_id in self._login_required or worker_id in self._unverified or self._in_flight.get(worker_id, 0):
-                    continue
-                cooldown_until = self._cooldown_until.get(worker_id)
-                if cooldown_until and cooldown_until > now:
-                    continue
-                return True
-            return False
+            return any(self._worker_id(w) not in exclude and not self._unavailable_reason_locked(w, now)
+                       for w in self._workers)
 
     def _release_worker(self, worker_id: str) -> None:
         with self._lock:

@@ -101,3 +101,26 @@ async def test_draining_execution_is_not_reported_as_accepted_verification(monke
     finally:
         release.set()
         await asyncio.gather(*list(pool._drain_tasks))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["busy", "paused", "maintenance"])
+async def test_healthy_worker_with_no_capacity_matches_actual_admission(monkeypatch, reason):
+    worker = Worker()
+    pool = BossWorkerPoolClient([worker])
+    monkeypatch.setattr(jobs_region, "_boss_client", pool)
+    monkeypatch.setattr(jobs_region, "_boss_region_search_proxy_enabled", False)
+    monkeypatch.setattr(jobs_region, "_boss_circuit", jobs_region._BossCircuitBreaker())
+    if reason == "busy":
+        pool._in_flight["a"] = 1
+    elif reason == "paused":
+        pool._control_disabled = {"a"}
+    else:
+        pool._control_paused = True
+    response = await jobs_region._source_health("boss_zhipin")
+    data = json.loads(response.body)["data"]
+    assert data["dispatchable_workers"] == 0
+    assert data["workers"]["a"]["unavailable_reason"] == reason
+    assert not data["workers"]["a"]["can_accept"]
+    assert pool._acquire_worker(exclude=set()) is None
+    assert not worker.calls

@@ -5,7 +5,7 @@ import asyncio
 import re
 import smtplib
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from enum import Enum
 from threading import Lock
@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.job_search_v2 import get_search_client as get_zhilian_client
-from services.boss_zhipin_client import BossAccessLimitedError, get_boss_client
+from services.boss_zhipin_client import BossAccessLimitedError, BossWorkersBusyError, get_boss_client
 from utils import region_map
 from utils import boss_filters as boss_filters_util
 from utils import zhilian_filters as zhilian_filters_util
@@ -71,7 +71,7 @@ class _BossCircuitBreaker:
 
     def trip(self, *, seconds: int, reason: str) -> None:
         seconds = max(1, int(seconds))
-        until = datetime.now() + timedelta(seconds=seconds)
+        until = datetime.now(timezone.utc) + timedelta(seconds=seconds)
         with self._lock:
             if self._blocked_until is None or until > self._blocked_until:
                 self._blocked_until = until
@@ -85,7 +85,7 @@ class _BossCircuitBreaker:
         with self._lock:
             if self._blocked_until is None:
                 return False, None, None, None
-            now = datetime.now()
+            now = datetime.now(timezone.utc)
             if now >= self._blocked_until:
                 self._blocked_until = None
                 self._reason = None
@@ -1007,6 +1007,19 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
             worker_id=summary.get("worker_id"),
             worker_status=summary.get("worker_status"),
         )
+    except BossWorkersBusyError as exc:
+        return SourceRunResult(
+            source=SourceName.BOSS_ZHIPIN,
+            ok=False,
+            error=str(exc),
+            error_code="boss_workers_busy",
+            retry_after_seconds=exc.retry_after_seconds,
+            retryable=True,
+            region_code=city_code,
+            queries_attempted=len(payload.query.keywords),
+            pages_requested=pages_requested,
+            worker_status=exc.worker_status,
+        )
     except BossAccessLimitedError as exc:
         # 命中风控 → 拉闸冷却（优先用风控页给出的恢复时间），返回非重试型失败
         cooldown_sec = exc.retry_after_seconds or _settings.REGION_JOBS_BOSS_COOLDOWN_MINUTES * 60
@@ -1675,12 +1688,16 @@ async def _source_health(source: str, request: Optional[SourceVerificationReques
         except ValueError as exc:
             return create_standard_response(code=400, message=str(exc))
     workers = client.worker_status()
+    if cooling:
+        for worker in workers.values():
+            worker.update(can_accept=False, unavailable_reason="source_cooldown")
+    dispatchable = sum(bool(w.get("can_accept")) for w in workers.values())
     available = sum(w["state"] in {"healthy", "candidate"} for w in workers.values())
     return create_standard_response(data={"source": source, "supported": True,
         "verification_accepted": bool(request and client.verification_in_progress(request.worker_id)),
-        "workers": workers, "available_workers": available, "observed_at": time.time(),
+        "workers": workers, "dispatchable_workers": dispatchable, "available_workers": available, "observed_at": time.time(),
         "retry_after_seconds": remaining or 0, "blocked_until": until,
-        "state": "cooldown" if cooling else "candidate" if available else "unavailable",
+        "state": "cooldown" if cooling else "candidate" if dispatchable else "unavailable",
         "message": reason})
 
 

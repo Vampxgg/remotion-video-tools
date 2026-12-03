@@ -41,6 +41,11 @@ import yaml
 from google.oauth2 import service_account
 
 from utils.logger import setup_module_logger
+from utils.gcp_credentials import (
+    ensure_credentials_enabled,
+    ensure_project_enabled,
+    is_project_disabled,
+)
 from utils.settings import settings as _settings
 
 logger = setup_module_logger(__name__, "logs/gcp/project_pool.log")
@@ -181,6 +186,7 @@ class GcpProjectRuntime:
         raise ValueError(f"未知能力标注: {capability}")
 
     def _load_credentials(self) -> service_account.Credentials:
+        ensure_project_enabled(self.project_id)
         path = _resolve_path(self.credentials_file)
         if not path.is_file():
             raise FileNotFoundError(
@@ -189,6 +195,7 @@ class GcpProjectRuntime:
         creds = service_account.Credentials.from_service_account_file(
             str(path), scopes=_SCOPES
         )
+        ensure_credentials_enabled(creds)
         # 校验 JSON 内 project_id 与声明一致，避免 token/endpoint 项目错配。
         file_project = getattr(creds, "project_id", None)
         if file_project and self.project_id and file_project != self.project_id:
@@ -202,6 +209,7 @@ class GcpProjectRuntime:
         return creds
 
     def _refresh_token(self, force: bool = False) -> str:
+        ensure_project_enabled(self.project_id)
         if self._credentials is None:
             with self._refresh_lock:
                 if self._credentials is None:
@@ -210,6 +218,7 @@ class GcpProjectRuntime:
                         f"已加载生成项目凭证 {self.name} (project={self.project_id})"
                     )
         creds = self._credentials
+        ensure_credentials_enabled(creds)
         if force or not creds.valid:
             with self._refresh_lock:
                 if force or not creds.valid:
@@ -324,6 +333,9 @@ def _parse_projects(items: list, default_concurrency: int) -> List[GcpProjectRun
             )
         project_id = str(item.get("project_id") or "").strip()
         name = str(item.get("name") or project_id or f"project-{idx}").strip()
+        if is_project_disabled(project_id) or is_project_disabled(name):
+            logger.info("跳过已下架的生成项目: %s (project=%s)", name, project_id)
+            continue
         projects.append(
             GcpProjectRuntime(
                 name=name,

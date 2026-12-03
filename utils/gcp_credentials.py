@@ -21,6 +21,7 @@ from typing import Optional
 import google.auth
 import google.auth.transport.requests
 import requests as _requests
+from google.auth.credentials import Credentials
 from google.oauth2 import service_account
 
 from utils.logger import setup_module_logger
@@ -74,7 +75,30 @@ def _resolve_path(raw: str) -> Path:
     return p
 
 
+def is_project_disabled(project_id: str) -> bool:
+    return project_id in {
+        value.strip()
+        for value in _settings.GCP_DISABLED_PROJECTS.split(",")
+        if value.strip()
+    }
+
+
+def ensure_project_enabled(project_id: str) -> None:
+    if is_project_disabled(project_id):
+        raise RuntimeError(f"GCP project {project_id} is disabled; credential use is blocked")
+
+
+def ensure_credentials_enabled(creds: Credentials) -> None:
+    ensure_project_enabled(getattr(creds, "project_id", "") or "")
+    # 同时校验账号归属，防止配置别名或项目覆盖绕过禁用。
+    email = getattr(creds, "service_account_email", "") or ""
+    if email.endswith(".iam.gserviceaccount.com"):
+        account_project = email.rsplit("@", 1)[-1].removesuffix(".iam.gserviceaccount.com")
+        ensure_project_enabled(account_project)
+
+
 def _load_credentials():
+    ensure_project_enabled(_settings.GCP_PROJECT_ID)
     raw = (_settings.GCP_CREDENTIALS_FILE or "").strip()
     if raw:
         path = _resolve_path(raw)
@@ -86,8 +110,11 @@ def _load_credentials():
             str(path), scopes=_SCOPES
         )
         logger.info(f"已加载服务账号凭证: {path} (project={creds.project_id})")
+        ensure_credentials_enabled(creds)
         return creds
     creds, project = google.auth.default(scopes=_SCOPES)
+    ensure_project_enabled(project or "")
+    ensure_credentials_enabled(creds)
     logger.info(f"未配置 GCP_CREDENTIALS_FILE，回退 ADC default (project={project})")
     return creds
 
@@ -95,10 +122,12 @@ def _load_credentials():
 def get_gcp_credentials():
     """返回缓存的凭证对象（首次调用时加载）。线程安全。"""
     global _credentials
+    ensure_project_enabled(_settings.GCP_PROJECT_ID)
     if _credentials is None:
         with _lock:
             if _credentials is None:
                 _credentials = _load_credentials()
+    ensure_credentials_enabled(_credentials)
     return _credentials
 
 
@@ -182,6 +211,7 @@ def _load_gcs_credentials():
             str(path), scopes=_SCOPES
         )
         logger.info(f"已加载 GCS 上传专用凭证: {path} (project={creds.project_id})")
+        ensure_credentials_enabled(creds)
         return creds
     logger.info("未配置 GCS_CREDENTIALS_FILE，GCS 上传回退全局兜底凭证。")
     return get_gcp_credentials()
@@ -194,6 +224,7 @@ def get_gcs_credentials():
         with _gcs_lock:
             if _gcs_credentials is None:
                 _gcs_credentials = _load_gcs_credentials()
+    ensure_credentials_enabled(_gcs_credentials)
     return _gcs_credentials
 
 

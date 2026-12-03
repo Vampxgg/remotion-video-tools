@@ -134,6 +134,11 @@ class CommonSettings(_Base):
     # Vertex/GCS 服务账号 JSON 路径；留空则回退 google.auth.default()(用户级 ADC)。
     # 相对路径按项目根解析。作为全局兜底凭证（生成池未配置时的单项目生成）。
     GCP_CREDENTIALS_FILE: Optional[str] = None
+    # 已下架的项目：同时阻断生成池、全局兜底和存储凭证，逗号分隔。
+    GCP_DISABLED_PROJECTS: str = (
+        "videomaker-endpoint-1,videomaker-endpoint-2,videomaker-endpoint-3,"
+        "videomaker-endpoint-4,videomaker-endpoint-5"
+    )
     # 多项目"生成"池配置文件（YAML）。相对路径按项目根解析；缺失/空则回退单项目。
     GCP_ENDPOINTS_FILE: str = "secrets/gcp-endpoints.yaml"
     # GCS 上传"存储"专用凭证；留空则回退 GCP_CREDENTIALS_FILE/ADC（向后兼容）。
