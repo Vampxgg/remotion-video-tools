@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.job_search_v2 import get_search_client as get_zhilian_client
-from services.boss_zhipin_client import BossAccessLimitedError, BossWorkersBusyError, get_boss_client
+from services.boss_zhipin_client import BossAccessLimitedError, BossWorkersBusyError, BossWorkersUnavailableError, get_boss_client
 from utils import region_map
 from utils import boss_filters as boss_filters_util
 from utils import zhilian_filters as zhilian_filters_util
@@ -59,9 +59,8 @@ def _boss_service_headers() -> Dict[str, str]:
 class _BossCircuitBreaker:
     """BOSS 来源进程内熔断器。
 
-    命中访问受限 / IP 异常 / 验证码 / 连续 code=37 / 采集超时后短暂拉闸，冷却期内
-    BOSS 请求直接快速返回，不再触碰浏览器和 BOSS 接口，避免越采越封，也给可能仍在
-    运行的旧同步线程留出自然收尾的时间。进程内共享（模块级单例），线程安全。
+    仅处理来源级访问限制和执行超时。节点准入异常由 Worker 池返回具体原因，
+    不延长来源保护期。冷却期间拒绝新增采集及主动验证。
     """
 
     def __init__(self) -> None:
@@ -362,6 +361,7 @@ class SourceRunResult(BaseModel):
     # retry_after_seconds / blocked_until  BOSS 熔断/风控恢复提示
     # retryable     该失败是否值得上游自动重试；BOSS 风控/冷却为 False
     error_code: Optional[str] = None
+    failure_layer: Optional[str] = None
     retry_after_seconds: Optional[int] = None
     blocked_until: Optional[str] = None
     retryable: bool = True
@@ -811,7 +811,7 @@ async def _run_boss_via_service(payload: RegionJobSearchPayload) -> SourceRunRes
             source=SourceName.BOSS_ZHIPIN,
             ok=False,
             error=f"BOSS 服务代理请求超时（{_settings.BOSS_PROXY_TIMEOUT_SEC:g}s）",
-            error_code="boss_service_timeout",
+            error_code="boss_service_timeout", failure_layer="boss_service",
             retryable=True,
         )
     except httpx.RequestError as exc:
@@ -819,7 +819,7 @@ async def _run_boss_via_service(payload: RegionJobSearchPayload) -> SourceRunRes
             source=SourceName.BOSS_ZHIPIN,
             ok=False,
             error=f"BOSS 服务不可用: {exc}",
-            error_code="boss_service_unavailable",
+            error_code="boss_service_unavailable", failure_layer="boss_service",
             retryable=True,
         )
 
@@ -830,11 +830,24 @@ async def _run_boss_via_service(payload: RegionJobSearchPayload) -> SourceRunRes
             source=SourceName.BOSS_ZHIPIN,
             ok=False,
             error=f"BOSS 服务返回非 JSON 响应: status={resp.status_code}",
-            error_code="boss_service_bad_response",
+            error_code="boss_service_bad_response", failure_layer="boss_service",
             retryable=True,
         )
 
+    if not isinstance(body, dict):
+        body = {}
+    code = resp.status_code if resp.status_code != 200 else body.get("code", 200)
     data = body.get("data") or {}
+    if not isinstance(data, dict):
+        data = {}
+    if not data.get("source_status"):
+        return SourceRunResult(
+            source=SourceName.BOSS_ZHIPIN, ok=False, error="BOSS 内部服务未返回来源状态",
+            error_code="boss_workers_maintenance" if body.get("error") == "maintenance" else
+                       "boss_service_auth" if code in (401, 403) else
+                       "invalid_parameter" if code in (400, 422) else "boss_service_bad_response",
+            failure_layer="boss_service", retryable=code not in (401, 403, 400, 422),
+        )
     status = (data.get("source_status") or {}).get(SourceName.BOSS_ZHIPIN.value) or {}
     return SourceRunResult(
         source=SourceName.BOSS_ZHIPIN,
@@ -847,6 +860,7 @@ async def _run_boss_via_service(payload: RegionJobSearchPayload) -> SourceRunRes
         error=status.get("error") or body.get("message"),
         warnings=status.get("warnings") or [],
         error_code=status.get("error_code"),
+        failure_layer=status.get("failure_layer"),
         retry_after_seconds=status.get("retry_after_seconds"),
         blocked_until=status.get("blocked_until"),
         retryable=bool(status.get("retryable", True)),
@@ -1007,12 +1021,20 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
             worker_id=summary.get("worker_id"),
             worker_status=summary.get("worker_status"),
         )
+    except BossWorkersUnavailableError as exc:
+        return SourceRunResult(
+            source=SourceName.BOSS_ZHIPIN, ok=False, error=str(exc),
+            error_code=exc.error_code, failure_layer="worker", retryable=True,
+            retry_after_seconds=exc.retry_after_seconds,
+            region_code=city_code, queries_attempted=0, pages_requested=pages_requested,
+            worker_status=exc.worker_status,
+        )
     except BossWorkersBusyError as exc:
         return SourceRunResult(
             source=SourceName.BOSS_ZHIPIN,
             ok=False,
             error=str(exc),
-            error_code="boss_workers_busy",
+            error_code="boss_workers_busy", failure_layer="worker",
             retry_after_seconds=exc.retry_after_seconds,
             retryable=True,
             region_code=city_code,
@@ -1449,6 +1471,7 @@ def _build_source_status(
             "warnings": result.warnings,
             # 扩展字段（向后兼容，不替换 ok/error/warnings）：
             "error_code": result.error_code,
+            "failure_layer": result.failure_layer,
             "retry_after_seconds": result.retry_after_seconds,
             "blocked_until": result.blocked_until,
             "retryable": result.retryable,
@@ -1673,32 +1696,59 @@ async def _source_health(source: str, request: Optional[SourceVerificationReques
                     json=request.model_dump() if request else None,
                 )
                 if response.status_code != 200:
-                    return create_standard_response(code=response.status_code, message="BOSS 内部健康服务请求失败")
+                    if response.status_code == 503 and response.json().get("error") == "maintenance":
+                        return create_standard_response(code=503, message="服务维护中",
+                            data={"failure_layer": "boss_service", "error_code": "boss_workers_maintenance"})
+                    return create_standard_response(code=response.status_code, message="BOSS 内部健康服务请求失败",
+                                                    data={"failure_layer": "boss_service"})
                 return response.json()
         except (httpx.RequestError, ValueError):
-            return create_standard_response(code=503, message="BOSS 健康服务不可达")
+            return create_standard_response(code=503, message="BOSS 健康服务不可达", data={"failure_layer": "boss_service"})
     client = _get_boss_region_client()
     if not hasattr(client, "begin_verification"):
         return create_standard_response(data={"source": source, "supported": False,
             "state": "unknown", "workers": {}})
     cooling, until, remaining, reason = _boss_circuit.state()
+    started = set()
     if request and not cooling:
         try:
-            client.begin_verification(manual=request.manual, worker_id=request.worker_id)
+            client.begin_verification(manual=request.manual, worker_id=request.worker_id, started=started,
+                                      allow_paused=request.manual and request.worker_id is not None)
         except ValueError as exc:
             return create_standard_response(code=400, message=str(exc))
-    workers = client.worker_status()
+    sample = client.health_sample()
+    workers = sample["workers"]
     if cooling:
         for worker in workers.values():
-            worker.update(can_accept=False, unavailable_reason="source_cooldown")
-    dispatchable = sum(bool(w.get("can_accept")) for w in workers.values())
-    available = sum(w["state"] in {"healthy", "candidate"} for w in workers.values())
-    return create_standard_response(data={"source": source, "supported": True,
-        "verification_accepted": bool(request and client.verification_in_progress(request.worker_id)),
-        "workers": workers, "dispatchable_workers": dispatchable, "available_workers": available, "observed_at": time.time(),
+            worker.update(can_accept=False, unavailable_reason="source_cooldown",
+                          blockers=list(dict.fromkeys(["source_cooldown", *worker.get("blockers", [])])))
+    dispatchable = sum(w["can_accept"] for w in workers.values())
+    busy = sum(bool(w["in_flight"]) for w in workers.values())
+    operations = {}
+    if request:
+        for key, worker in workers.items():
+            if request.worker_id is not None and request.worker_id != key:
+                continue
+            accepted = client.verification_in_progress(key)
+            reason = next((r for r in worker.get("blockers", []) if not (
+                r == "paused" and request.manual and request.worker_id is not None)), None)
+            operations[key] = {
+                "accepted": accepted, "started": key in started,
+                "operation_id": worker["verification"].get("operation_id") if accepted else None,
+                "reason": None if accepted else reason or worker["unavailable_reason"] or "already_verified",
+            }
+    return create_standard_response(data={
+        **sample, "source": source, "supported": True, "schema_version": 2,
+        "verification_accepted": any(op["accepted"] for op in operations.values()),
+        "verification_operations": operations,
+        "capacity": {"total": len(workers), "dispatchable": dispatchable,
+                     "busy": busy, "unavailable": len(workers) - busy - dispatchable},
+        "dispatchable_workers": dispatchable,
+        "available_workers": sum(w["state"] in {"healthy", "candidate"} for w in workers.values()),
         "retry_after_seconds": remaining or 0, "blocked_until": until,
         "state": "cooldown" if cooling else "candidate" if dispatchable else "unavailable",
-        "message": reason})
+        "message": reason,
+    })
 
 
 async def _require_source_health_key(x_api_key: Optional[str] = Header(None)):

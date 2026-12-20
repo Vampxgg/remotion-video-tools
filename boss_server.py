@@ -38,6 +38,8 @@ async def _reconcile_boss_workers(app: FastAPI) -> None:
 
     try:
         report = await asyncio.to_thread(reconcile_workers, workers, manager)
+        from services.boss_control.worker_moves import observe
+        await observe(client, report)
         app.state.boss_worker_report = report
     except Exception as exc:
         logger.error("BOSS worker reconcile 异常: %s", exc, exc_info=True)
@@ -49,8 +51,27 @@ async def lifespan(app: FastAPI):
     app.state.boss_worker_report = None
     async with AsyncExitStack() as stack:
         await stack.enter_async_context(boss_zhipin.lifespan_resources(app))
+        from services.boss_control.worker_moves import observe
+        client = get_boss_client()
+        client._source_guard = jobs_region._boss_circuit.state
         await _reconcile_boss_workers(app)
-        yield
+
+        async def monitor():
+            while True:
+                await asyncio.sleep(10)
+                try:
+                    from services.boss_control.boss_runtime import runtime
+                    if not runtime.maintenance:
+                        await observe(get_boss_client())
+                except Exception:
+                    logger.exception("浏览器状态采样失败")
+
+        task = asyncio.create_task(monitor())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 

@@ -14,6 +14,7 @@ from .files import ACTIVE, PRIVATE, MIHOMO, ROOT, RUNTIME, atomic_json, read_jso
 from .processes import Processes
 from .repository import Repository
 from .types import ControlError, Node
+from .worker_commands import WorkerCommands
 
 
 class OperationCancelled(ControlError):
@@ -42,7 +43,7 @@ def apply_bindings(snapshot: dict, bindings: dict[str, str]) -> dict:
     return result
 
 
-class Manager:
+class Manager(WorkerCommands):
     def __init__(self, repository: Repository, processes: Processes | None = None):
         self.repo = repository
         self.processes = processes or Processes()
@@ -65,6 +66,22 @@ class Manager:
         await self.repo.initialize()
         state = await self.repo.state()
         pending = state["operation_id"]
+        if hasattr(self.repo, "pending_workers"):
+            for op in await self.repo.pending_workers():
+                try:
+                    await self.command(op.id, "release", op.payload)
+                except Exception:
+                    pass
+                await self.repo.finish(op.id, "interrupted", {"message": "控制服务重启，请核对节点及租约记录"})
+        binding = read_json(self.binding_journal, {})
+        if binding:
+            key = binding["owner"]
+            try:
+                revision = await self.resolve_bindings(binding)
+                await self.repo.finish(key, "recovered", {"revision": revision, "message": "已恢复绑定版本"})
+            except Exception:
+                await self.repo.progress(key, "recovery_required", {"message": "需要重试同步绑定版本"}, status="attention")
+            return
         journal = read_json(self.journal, {})
         if journal:
             # The DB commit is authoritative. Reconcile the runtime to that version.
@@ -87,6 +104,10 @@ class Manager:
                 await self.repo.progress(key, "recovery_required", {"message": "恢复未完成，请检查服务并点击重试恢复"}, status="attention")
         elif pending:
             operation = await self.repo.operation(pending)
+            if getattr(operation, "kind", None) == "bindings":
+                await self.command(pending, "release", operation.payload)
+                await self.repo.finish(pending, "interrupted", {"message": "已释放未提交的绑定预留"})
+                return
             stage = PRIVATE / "checks" / pending
             await asyncio.to_thread(self.processes.stop, "mihomo", stage)
             boss = await self.processes.boss()
@@ -97,7 +118,17 @@ class Manager:
     async def run(self, key: str) -> None:
         try:
             operation = await self.repo.operation(key)
-            if operation.kind == "check":
+            if operation.kind not in {"worker","check"}:
+                while await self.repo.pending_workers():
+                    await self.repo.progress(key, "waiting_idle")
+                    if await self.cancelled(key):
+                        raise OperationCancelled()
+                    await asyncio.sleep(.5)
+            if operation.kind == "worker":
+                result = await self.worker_job(key, operation.payload)
+            elif operation.kind == "bindings":
+                result = await self.save_bindings(key, operation.payload)
+            elif operation.kind == "check":
                 result = await self.check(key, operation.payload)
             elif operation.kind == "apply":
                 result = await self.apply(key, operation.payload)
@@ -112,7 +143,7 @@ class Manager:
         except Exception as exc:
             message = str(exc) if isinstance(exc, ControlError) else f"操作失败（{type(exc).__name__}），请检查本机服务状态"
             try:
-                if self.journal.exists():
+                if self.journal.exists() or self.binding_journal.exists():
                     await self.repo.progress(key, "recovery_required", {"message": message}, status="attention")
                 else:
                     await self.repo.finish(key, "failed", {"message": message})

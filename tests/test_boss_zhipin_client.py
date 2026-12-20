@@ -10,6 +10,7 @@ import pytest
 
 from services.boss_zhipin_client import (
     BossAccessLimitedError,
+    BossWorkersUnavailableError,
     BossZhipinClient,
     BossWorkerPoolClient,
     _DirectBossSession,
@@ -720,7 +721,7 @@ async def test_worker_pool_recovers_failed_worker_with_reassigned_proxy():
     assert restarts[0][1] == "proxy-c"
     assert probes == ["proxy-c"]
     status = pool.worker_status()
-    assert status["a"]["state"] == "healthy"
+    assert status["a"]["state"] == "candidate"
     assert status["a"]["proxy_id"] == "proxy-c"
     assert status["a"]["previous_proxy_id"] == "proxy-a"
     assert status["a"]["proxy_state"] == "leased"
@@ -799,7 +800,7 @@ async def test_worker_pool_marks_login_required_without_proxy_rotation():
         recover_failed_workers=True,
     )
 
-    with pytest.raises(BossAccessLimitedError, match="全部 BOSS worker"):
+    with pytest.raises(BossWorkersUnavailableError, match="全部 BOSS worker"):
         await pool.scrape_many(["前端"], [101280600], 1, 1, False, False)
 
     status = pool.worker_status()
@@ -824,7 +825,7 @@ async def test_worker_pool_uses_short_chrome_cooldown_for_devtools_errors(monkey
     )
     pool = BossWorkerPoolClient([worker_a])
 
-    with pytest.raises(BossAccessLimitedError, match="全部 BOSS worker"):
+    with pytest.raises(BossWorkersUnavailableError, match="全部 BOSS worker"):
         await pool.scrape_many(["前端"], [101280600], 1, 1, False, False)
 
     status = pool.worker_status()["a"]
@@ -856,7 +857,7 @@ async def test_worker_pool_releases_new_proxy_when_recovery_restart_fails():
         recover_failed_workers=True,
     )
 
-    with pytest.raises(BossAccessLimitedError, match="全部 BOSS worker"):
+    with pytest.raises(BossWorkersUnavailableError, match="全部 BOSS worker"):
         await pool.scrape_many(["前端"], [101280600], 1, 1, False, False)
 
     status = proxy_pool.status()
@@ -866,7 +867,7 @@ async def test_worker_pool_releases_new_proxy_when_recovery_restart_fails():
 
 
 @pytest.mark.asyncio
-async def test_worker_pool_raises_access_limited_when_all_workers_cooling():
+async def test_worker_pool_reports_worker_cooldown_when_all_workers_cooling():
     worker_a = _FakeBossWorker(
         "a",
         raises=BossAccessLimitedError("访问受限", retry_after_seconds=60),
@@ -877,10 +878,11 @@ async def test_worker_pool_raises_access_limited_when_all_workers_cooling():
     )
     pool = BossWorkerPoolClient([worker_a, worker_b])
 
-    with pytest.raises(BossAccessLimitedError, match="全部 BOSS worker") as exc_info:
+    with pytest.raises(BossWorkersUnavailableError, match="全部 BOSS worker") as exc_info:
         await pool.scrape_many(["前端"], [101280600], 1, 1, False, False)
 
     assert exc_info.value.retry_after_seconds is not None
+    assert exc_info.value.error_code == "boss_workers_cooldown"
     assert exc_info.value.worker_status["a"]["state"] == "cooldown"
     assert pool.worker_status()["a"]["state"] == "cooldown"
     assert pool.worker_status()["b"]["state"] == "cooldown"

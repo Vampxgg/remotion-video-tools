@@ -11,8 +11,9 @@ export async function api(path,options={}){
 }
 export const post=(path,body={})=>api(path,{method:'POST',body});
 export async function authenticate(){
-  const token=new URLSearchParams(location.hash.slice(1)).get('token');
-  if(token){history.replaceState(null,'',location.pathname);csrf=(await post('/session',{token})).csrf;}
+  const params=new URLSearchParams(location.hash.slice(1));
+  const token=params.get('token');
+  if(token){history.replaceState(null,'',location.pathname+(params.get('page')==='workers'?'#workers':''));csrf=(await post('/session',{token})).csrf;}
   else csrf=(await api('/session')).csrf;
 }
 export const exportUrl=prefix+'/checks/export';

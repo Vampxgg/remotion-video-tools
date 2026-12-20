@@ -269,3 +269,48 @@ async def test_cancelled_verification_releases_only_after_real_probe_finishes(mo
         release.set()
         await asyncio.wait_for(asyncio.gather(*list(pool._drain_tasks)), 2)
     assert pool.worker_status()["a"]["state"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_health_capacity_contract_and_verification_admission(monkeypatch):
+    from api import jobs_region
+    from services.boss_zhipin_client import BossWorkersUnavailableError
+    worker = Worker()
+    worker.release = asyncio.Event()
+    pool = BossWorkerPoolClient([worker])
+    monkeypatch.setattr(jobs_region, "_boss_region_search_proxy_enabled", False)
+    monkeypatch.setattr(jobs_region, "_get_boss_region_client", lambda: pool)
+    monkeypatch.setattr(jobs_region._boss_circuit, "state", lambda: (False, None, None, None))
+
+    async def read(verify=False):
+        payload = jobs_region.SourceVerificationRequest(manual=True, worker_id="a") if verify else None
+        response = await jobs_region._source_health("boss_zhipin", payload)
+        return json.loads(response.body)["data"]
+
+    sample = await read()
+    assert sample["schema_version"] == 2
+    assert sample["capacity"] == {"total":1, "dispatchable":1, "busy":0, "unavailable":0}
+    assert sample["observed_at"] == sample["workers"]["a"]["observed_at"]
+    pool._control_disabled = {"a"}
+    paused = await read(True)
+    assert paused["snapshot_id"] != sample["snapshot_id"]
+    assert paused["verification_operations"]["a"]["started"]
+    assert paused["dispatchable_workers"] == 0 and pool._verification_tasks
+    worker.release.set()
+    await settle(pool)
+    assert (await read())["workers"]["a"]["paused"]
+    worker.release.clear()
+    with pytest.raises(BossWorkersUnavailableError) as rejected:
+        await pool.scrape_many()
+    assert rejected.value.error_code == "boss_workers_paused"
+    pool._control_disabled.clear()
+    pool._control_paused = True
+    assert (await read(True))["service"]["maintenance"]
+    pool._control_paused = False
+    a = (await read(True))["verification_operations"]["a"]
+    b = (await read(True))["verification_operations"]["a"]
+    assert a["started"] and b["accepted"] and not b["started"]
+    assert a["operation_id"] == b["operation_id"]
+    worker.release.set()
+    await settle(pool)
+    assert (await read())["dispatchable_workers"] == 1

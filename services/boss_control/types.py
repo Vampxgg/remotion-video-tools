@@ -61,9 +61,17 @@ class CheckRequest(BaseModel):
 
 
 class ActionRequest(BaseModel):
-    action: Literal["start", "stop", "restart", "pause", "resume", "switch"]
+    action: Literal["start", "stop", "restart", "pause", "resume", "switch", "verify", "check_exit"]
     proxy_id: str | None = None
     expected_version: str = ""
+    preview_token: str = ""
+    idempotency_key: str = Field(default="", max_length=100)
+
+
+class BindingRequest(BaseModel):
+    worker_id: str
+    expected_version: str
+    preview_token: str = ""
 
 
 class EditRequest(BaseModel):

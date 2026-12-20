@@ -27,6 +27,7 @@ from urllib.parse import urlencode
 import httpx
 
 from services.boss_proxy_pool import BossProxyPool, ProxyLease
+from services.boss_worker_health import BossWorkerHealth
 from services.boss_worker_runtime import BossWorkerRuntimeManager, WorkerRuntimeConfig
 from utils.logger import setup_module_logger
 from utils.settings import settings as _settings
@@ -91,6 +92,20 @@ class BossAccessLimitedError(RuntimeError):
         self.worker_status = worker_status
 
 
+class BossWorkersUnavailableError(BossAccessLimitedError):
+    """Pool admission failed. Kept compatible with existing direct callers."""
+
+    def __init__(self, message, *, worker_status, retry_after_seconds):
+        super().__init__(message, worker_status=worker_status, retry_after_seconds=retry_after_seconds)
+        reasons = {w["unavailable_reason"] for w in worker_status.values()}
+        if reasons <= {"account_restricted", "login_required"}:
+            reason = "account_restricted" if "account_restricted" in reasons else "login_required"
+        else:
+            reason = next((r for r in ("maintenance", "recovering", "unverified", "proxy_unavailable",
+                                       "cooldown", "paused") if r in reasons), "unavailable")
+        self.error_code = "boss_workers_" + reason
+
+
 def _looks_access_limited(text: Optional[str]) -> bool:
     if not text:
         return False
@@ -119,6 +134,8 @@ def _parse_recovery_seconds(text: Optional[str]) -> Optional[int]:
 def _sanitize_hint(text: Optional[str]) -> Optional[str]:
     if not text:
         return None
+    text = re.sub(r"https?://[^\s,]+", "<url>", text)
+    text = re.sub(r"(?i)(cookie|authorization|password|token)\s*[:=].*", "<redacted>", text)
     scrubbed = re.sub(r"\d+\.\d+\.\d+\.\d+", "<ip>", text)
     return scrubbed.strip()[:200]
 
@@ -139,21 +156,7 @@ def _boss_access_error_kind(exc: Exception) -> str:
 
 
 def _single_profile_concurrency(value: Optional[int] = None) -> int:
-    """返回单 Chrome profile 内允许的 BOSS 并发（= 同一 profile 同时处理的 unit 数）。
-
-    这里刻意拒绝静默 clamp：如果把总 worker 数误写到
-    ``BOSS_ZHIPIN_MAX_CONCURRENCY``，服务应明确报配置错误，避免单 profile
-    被误打到 3+ 并发后触发 stoken churn 和全局熔断。
-
-    ⚠️ 强烈建议单 profile 并发 = 1（严格串行），原因（2026-09 实测 + 排查结论）：
-    ``__zp_stoken__`` 是**浏览器 profile 级共享**的消耗型令牌。单 profile 并发 >1 时，
-    同一 profile 上的多个 unit 各自铸 stoken 会**互相挤失效**，触发高频 code=37 重铸
-    （churn），这是被 BOSS 风控封禁的**主要根因**——不是"单个 unit 打太多请求"（单 unit
-    内部是严格串行的，每次调用间隔 1.2~3s）。
-    要提高总吞吐，正解是**横向加 worker**（多 Chrome profile + 多账号 + 多代理，各自 stoken
-    完全隔离），而不是调高单 profile 并发。并发度应满足：
-    ``data_server.BOSS_UNIT_GLOBAL_MAX_CONCURRENCY ≈ worker 数``，让每个 profile 同时只跑 1 个 unit。
-    """
+    """校验单个浏览器客户端的会话并发。Worker 池另行保证每个节点同时只接受一个任务。"""
     raw = _settings.BOSS_ZHIPIN_MAX_CONCURRENCY if value is None else value
     concurrency = max(1, int(raw))
     if concurrency > _MAX_SINGLE_PROFILE_CONCURRENCY:
@@ -341,17 +344,8 @@ class BossZhipinClient:
     之后跨多次 ``scrape_many`` 复用，省掉每次建/关 tab 的开销；tab 失效时
     自动重建。
 
-    并发模型（``BOSS_ZHIPIN_MAX_CONCURRENCY``）：默认 1=严格串行（历史行为）。
-    >1 时 ``scrape_many`` 由 ``self._sema`` 放行 N 个并发，每个并发槽从会话池借一个
-    独立会话（独立 httpx client + 独立 __zp_stoken__ 配额）跑直连 API；唯一共享的
-    浏览器 tab（铸造 cookie / 浏览器回退）由可重入的 ``self._tab_lock`` 串行化。
-
-    并发硬上限 = 2（实测结论，勿调高）：单浏览器 profile 的 cookie 是浏览器级共享的，
-    多个并发会话铸造的 ``__zp_stoken__`` 会互相挤失效（N=2 真实 50 详情实测每 unit 铸
-    ~18 次 token，远超 BUDGET_PER_TOKEN=5，靠 code=37 自动重铸兜住）。N=3 时 stoken
-    交叉失效的 churn 超过自愈能力，直连列表连续失败 → 回退单 tab 的浏览器 listen 拦截
-    → 3 并发争用同一 tab 全部超时，整 unit 报错。要突破 2 只能上「N 个独立 Chrome
-    实例（独立 profile + 各自登录）」，代价与风控面都不值。故本客户端并发上限锁定 2。
+    客户端信号量控制会话池并发。独立会话复用同一个浏览器 profile，
+    共享标签页的操作由可重入锁串行化。
     """
 
     def __init__(
@@ -371,7 +365,7 @@ class BossZhipinClient:
         self.chrome_proxy_server = chrome_proxy_server
         self._browser_host_port = browser_host_port or _settings.BOSS_ZHIPIN_BROWSER_HOST_PORT
         self._proxy_url = proxy_url
-        # 并发闸门：默认 1=严格串行（历史行为）。>1 时允许 N 个 scrape 并发。
+        # 信号量只约束客户端内部的会话并发。
         self._concurrency = _single_profile_concurrency(per_worker_concurrency)
         self._sema = asyncio.Semaphore(self._concurrency)
         # 仅 shutdown 使用；scrape 的并发由 _sema 控制。
@@ -1055,15 +1049,11 @@ class BossZhipinClient:
         )
 
 
-from services.boss_worker_health import BossWorkerHealth
-
-
 class BossWorkerPoolClient(BossWorkerHealth):
     """BOSS 多账号 / 多 profile worker 池。
 
-    对外保持 ``BossZhipinClient.scrape_many`` 合同；内部把每次采集分配给一个
-    healthy worker。单 worker 触发访问受限时只冷却该 worker，避免旧的全局单点
-    风控把所有账号一起停掉。
+    健康快照和实际抢占共用 ``_unavailable_reason_locked``。
+    每个节点独占执行，验证通过的 candidate 和业务成功的 healthy 均需通过准入检查。
     """
 
     def __init__(
@@ -1111,6 +1101,13 @@ class BossWorkerPoolClient(BossWorkerHealth):
             else _settings.REGION_JOBS_BOSS_COOLDOWN_MINUTES * 60
         )
 
+        from uuid import uuid4
+        self._instance_id = uuid4().hex
+        self._sample_number = 0
+        self._switching = {}
+        self._expected = {}
+        self._source_guard = None
+        self._browser_monitor = False
         self._init_health(health_file)
 
     async def scrape_many(self, *args, **kwargs) -> Dict[str, Any]:
@@ -1122,18 +1119,12 @@ class BossWorkerPoolClient(BossWorkerHealth):
             if worker is None:
                 reason = str(last_error) if last_error else "无可用 worker"
                 status = self.worker_status()
-                if not getattr(self, "_control_paused", False) and any(
-                    w["state"] in {"healthy", "candidate"}
-                    and not w["paused"]
-                    and not w["cooldown_remaining_seconds"]
-                    and w["proxy_state"] not in {"unhealthy", "disabled", "cooldown"}
-                    for w in status.values()
-                ):
+                if any(w["unavailable_reason"] == "busy" for w in status.values()):
                     raise BossWorkersBusyError(worker_status=status)
                 retry_after = self._next_retry_after_seconds()
                 if any(w["state"] in {"healthy", "candidate", "recovering", "unknown"} for w in status.values()):
                     retry_after = 5
-                raise BossAccessLimitedError(
+                raise BossWorkersUnavailableError(
                     f"全部 BOSS worker 均不可用：{reason}",
                     retry_after_seconds=retry_after,
                     worker_status=status,
@@ -1151,8 +1142,11 @@ class BossWorkerPoolClient(BossWorkerHealth):
                     self._defer_worker_release(worker, execution, "采集等待被取消，等待底层执行结束")
                     raise cancelled
                 self._record_success(worker_id)
+                self._release_worker(worker_id)
+                release_slot = False
                 return self._attach_worker_status(result, worker_id, self.worker_status())
             except BossAccessLimitedError as exc:
+                self.record_failure(worker_id, exc)
                 last_error = exc
                 if getattr(worker, "has_pending_execution", False):
                     release_slot = False
@@ -1185,6 +1179,7 @@ class BossWorkerPoolClient(BossWorkerHealth):
             except Exception as exc:
                 # Ordinary DrissionPage/Chrome/transport exceptions must not leave
                 # the pool advertising this worker as healthy or rotate its proxy.
+                self.record_failure(worker_id, exc)
                 last_error = BossAccessLimitedError(f"{type(exc).__name__}: {exc}")
                 self._quarantine_worker(worker_id, exc)
             finally:
@@ -1210,56 +1205,101 @@ class BossWorkerPoolClient(BossWorkerHealth):
         return self._runtime_manager
 
     def worker_status(self) -> Dict[str, Dict[str, Any]]:
-        now = time.monotonic()
         with self._lock:
-            statuses: Dict[str, Dict[str, Any]] = {}
-            for worker in self._workers:
-                worker_id = self._worker_id(worker)
-                cooldown_until = self._cooldown_until.get(worker_id)
-                cooling = bool(cooldown_until and cooldown_until > now)
-                proxy_id = getattr(worker, "proxy_id", None)
-                proxy_info = self._proxy_status(proxy_id)
-                runtime_snapshot = self._runtime_snapshot.get(worker_id, {})
-                if worker_id in self._recovering:
-                    state = "recovering"
-                elif worker_id in self._login_required:
-                    state = "login_required"
-                elif cooling:
-                    state = "cooldown"
-                elif worker_id in self._unverified:
-                    state = "unknown"
-                else:
-                    state = self._health_records.get(worker_id, {}).get("state", "healthy")
-                unavailable = self._unavailable_reason_locked(worker, now)
-                statuses[worker_id] = {
-                    "can_accept": unavailable is None,
-                    "unavailable_reason": unavailable,
-                    "observed_at": time.time(),
-                    "verification": dict(self._health_records.get(worker_id, {})),
-                    "paused": worker_id in getattr(self, "_control_disabled", set()),
-                    "state": state,
-                    "in_flight": self._in_flight.get(worker_id, 0),
-                    "cooldown_remaining_seconds": (
-                        int(cooldown_until - now) if cooling and cooldown_until else 0
-                    ),
-                    "reason": (
-                        self._cooldown_reason.get(worker_id)
-                        if cooling or worker_id in self._login_required
-                        else None
-                    ),
-                    "proxy_id": proxy_id,
-                    "previous_proxy_id": self._previous_proxy_id.get(worker_id),
-                    "proxy_state": proxy_info.get("state") if proxy_info else None,
-                    "local_proxy_url_masked": (
-                        proxy_info.get("local_proxy_url_masked") if proxy_info else None
-                    ),
-                    "upstream_label": proxy_info.get("upstream_label") if proxy_info else None,
-                    "recovery_attempts": self._recovery_attempts.get(worker_id, 0),
-                    "last_recovery_error": self._last_recovery_error.get(worker_id),
-                    "chrome_pid": runtime_snapshot.get("pid"),
-                    "devtools_ok": runtime_snapshot.get("devtools_ok"),
-                }
-            return statuses
+            return self._worker_status_locked(time.monotonic(), time.time())
+
+    def health_sample(self):
+        with self._lock:
+            self._sample_number += 1
+            observed = time.time()
+            workers = self._worker_status_locked(time.monotonic(), observed)
+            free = sum(w["can_accept"] for w in workers.values())
+            busy = sum(bool(w["in_flight"]) for w in workers.values())
+            return {
+                "capacity": {"total": len(workers), "dispatchable": free, "busy": busy,
+                             "unavailable": len(workers) - free - busy},
+                "snapshot_id": f"{self._instance_id}:{self._sample_number}",
+                "observed_at": observed,
+                "workers": workers,
+                "service": {"status": "online", "maintenance": bool(getattr(self, "_control_paused", False))},
+            }
+
+    def _worker_status_locked(self, now, observed):
+        statuses: Dict[str, Dict[str, Any]] = {}
+        for worker in self._workers:
+            worker_id = self._worker_id(worker)
+            cooldown_until = self._cooldown_until.get(worker_id)
+            cooling = bool(cooldown_until and cooldown_until > now)
+            proxy_id = getattr(worker, "proxy_id", None)
+            proxy_info = self._proxy_status(proxy_id)
+            runtime_snapshot = self._runtime_snapshot.get(worker_id, {})
+            blockers = self._blockers_locked(worker, now, proxy_info)
+            record = self._health_records.get(worker_id, {})
+            move = self._proxy_pool.moves.get(worker_id) if self._proxy_pool else None
+            switch = self._switching.get(worker_id)
+            verifying = self.verification_in_progress(worker_id)
+            recovering = worker_id in self._recovering
+            paused = worker_id in getattr(self, "_control_disabled", set())
+            expected = self._expected.get(worker_id, proxy_id)
+            age = observed - runtime_snapshot.get("observed_at", 0)
+            account = ("account_restricted" if record.get("reason_kind") == "account_restricted" else "login_required"
+                       ) if worker_id in self._login_required else (
+                "unknown" if worker_id in self._unverified else
+                "candidate" if record.get("state") == "candidate" else "healthy")
+            state = ("recovering" if recovering or switch else "login_required" if worker_id in self._login_required
+                     else "cooldown" if cooling else account)
+            execution = ("draining" if record.get("state") == "unknown_execution" and recovering else
+                         "verifying" if verifying else "recovering" if recovering else
+                         "collecting" if self._in_flight.get(worker_id) else "draining" if switch else "idle")
+            statuses[worker_id] = {
+                "can_accept": not blockers,
+                "unavailable_reason": blockers[0] if blockers else None,
+                "blockers": blockers, "account_state": account, "execution": execution,
+                "instance_id": self._instance_id, "expected_proxy_id": expected,
+                "control": "maintenance" if getattr(self, "_control_paused", False) else "paused" if paused else "enabled",
+                "binding_state": ("inconsistent" if "binding_inconsistent" in blockers else
+                                  "switching" if move or switch else "matched" if expected == proxy_id else "drifted"),
+                "lease_version": self._proxy_pool.versions.get(worker_id, 0) if self._proxy_pool else 0,
+                "proxy_cooldown_until": proxy_info.get("cooldown_until"),
+                "cooldown_until": observed + cooldown_until - now if cooling else None,
+                "browser_state": ("starting" if switch and switch.get("phase") == "restarting" else
+                                  "unknown" if age > 30 else "online" if runtime_snapshot.get("devtools_ok") else
+                                  "error" if runtime_snapshot.get("matched") is False else "offline"),
+                "browser_observed_at": runtime_snapshot.get("observed_at"),
+                "browser_host_port": getattr(worker, "_browser_host_port", None),
+                "profile_id": getattr(worker, "profile_id", None),
+                "browser_exit": runtime_snapshot.get("exit"),
+                "last_verification": record.get("last_verification") or (
+                    {"state": record["state"], "checked_at": record.get("checked_at"), "operation_id":record.get("operation_id")}
+                    if record.get("state") in {"candidate","failed"} and record.get("checked_at") else None),
+                "last_business": record.get("last_business"),
+                "switch": dict(switch) if switch else None,
+                "observed_at": observed,
+                "verification": {**record, "error": _sanitize_hint(record.get("error"))},
+                "paused": worker_id in getattr(self, "_control_disabled", set()),
+                "state": state,
+                "in_flight": self._in_flight.get(worker_id, 0),
+                "cooldown_remaining_seconds": (
+                    int(cooldown_until - now) if cooling and cooldown_until else 0
+                ),
+                "reason": (
+                    _sanitize_hint(self._cooldown_reason.get(worker_id))
+                    if cooling or worker_id in self._login_required
+                    else None
+                ),
+                "proxy_id": proxy_id,
+                "previous_proxy_id": self._previous_proxy_id.get(worker_id),
+                "proxy_state": proxy_info.get("state") if proxy_info else None,
+                "local_proxy_url_masked": (
+                    proxy_info.get("local_proxy_url_masked") if proxy_info else None
+                ),
+                "upstream_label": proxy_info.get("upstream_label") if proxy_info else None,
+                "recovery_attempts": self._recovery_attempts.get(worker_id, 0),
+                "last_recovery_error": _sanitize_hint(self._last_recovery_error.get(worker_id)),
+                "chrome_pid": runtime_snapshot.get("pid"),
+                "devtools_ok": runtime_snapshot.get("devtools_ok"),
+            }
+        return statuses
 
     def _next_retry_after_seconds(self) -> Optional[int]:
         now = time.monotonic()
@@ -1271,25 +1311,44 @@ class BossWorkerPoolClient(BossWorkerHealth):
             ]
         return max(1, min(remainings)) if remainings else None
 
-    def _unavailable_reason_locked(self, worker, now):
+    def _blockers_locked(self, worker, now, proxy_info=None):
         key = self._worker_id(worker)
+        reasons = []
         if getattr(self, "_control_paused", False):
-            return "maintenance"
+            reasons.append("maintenance")
+        if self._source_guard and self._source_guard()[0]:
+            reasons.append("source_cooldown")
         if key in getattr(self, "_control_disabled", set()):
-            return "paused"
-        if self._proxy_status(getattr(worker, "proxy_id", None)).get("state") in {"unhealthy", "disabled", "cooldown"}:
-            return "proxy_unavailable"
+            reasons.append("paused")
+        if proxy_info is None:
+            proxy_info = self._proxy_status(getattr(worker, "proxy_id", None))
+        snap = self._runtime_snapshot.get(key, {})
+        move = self._proxy_pool.moves.get(key) if self._proxy_pool else None
+        if ((move and move.get("phase") == "attention")
+                or (self._proxy_pool and proxy_info and proxy_info.get("lease_worker_id") != key)
+                or (self._browser_monitor and snap.get("matched") is False)):
+            reasons.append("binding_inconsistent")
+        if key in self._switching or move:
+            reasons.append("switching")
+        if self._browser_monitor and (not snap.get("devtools_ok") or time.time() - snap.get("observed_at", 0) > 30):
+            reasons.append("browser_unavailable")
+        if proxy_info.get("state") in {"unhealthy", "disabled", "cooldown"}:
+            reasons.append("proxy_unavailable")
         if key in self._recovering:
-            return "recovering"
+            reasons.append("recovering")
         if key in self._login_required:
-            return self._health_records.get(key, {}).get("reason_kind") or "login_required"
-        if key in self._unverified:
-            return "unverified"
+            reasons.append(self._health_records.get(key, {}).get("reason_kind") or "login_required")
         if self._cooldown_until.get(key, 0) > now:
-            return "cooldown"
+            reasons.append("cooldown")
+        if key in self._unverified:
+            reasons.append("unverified")
         if self._in_flight.get(key, 0):
-            return "busy"
-        return None
+            reasons.append("busy")
+        return reasons
+
+    def _unavailable_reason_locked(self, worker, now, *, proxy_info=None):
+        reasons = self._blockers_locked(worker, now, proxy_info)
+        return reasons[0] if reasons else None
 
     def _acquire_worker(self, *, exclude: set[str]) -> Optional[Any]:
         now = time.monotonic()
@@ -1322,7 +1381,7 @@ class BossWorkerPoolClient(BossWorkerHealth):
     def _record_success(self, worker_id: str) -> None:
         with self._lock:
             self._cooldown_until.pop(worker_id, None)
-            self._record_health_locked(worker_id, state="healthy", last_success_at=time.time(), reason_kind=None, retry_at=0, error=None)
+            self._record_health_locked(worker_id, last_business={"state":"healthy","at":time.time(),"instance_id":self._instance_id}, state="healthy", last_success_at=time.time(), reason_kind=None, retry_at=0, error=None)
             self._cooldown_reason.pop(worker_id, None)
 
     def _record_login_required(self, worker_id: str, *, reason: str) -> None:
@@ -1331,7 +1390,7 @@ class BossWorkerPoolClient(BossWorkerHealth):
             self._cooldown_until.pop(worker_id, None)
             self._cooldown_reason[worker_id] = reason
             kind = "account_restricted" if "code=32" in reason else "login_required"
-            self._record_health_locked(worker_id, state=kind, reason_kind=kind, error=reason[:500])
+            self._record_health_locked(worker_id, state=kind, reason_kind=kind, error=reason[:500], retry_at=0)
         logger.warning("[boss-worker-pool] worker=%s 需要人工登录/验证：%s", worker_id, reason)
 
     def _record_cooldown(self, worker_id: str, *, seconds: int, reason: str) -> None:
@@ -1399,59 +1458,19 @@ class BossWorkerPoolClient(BossWorkerHealth):
         old_worker = self._find_worker(worker_id)
         if old_worker is None:
             return False
-        old_proxy_id = getattr(old_worker, "proxy_id", None)
         seconds = exc.retry_after_seconds or self._cooldown_seconds
 
         with self._lock:
-            if worker_id in self._recovering:
+            if worker_id in self._recovering or worker_id in self._switching:
                 return False
             self._recovering.add(worker_id)
             self._recovery_attempts[worker_id] = self._recovery_attempts.get(worker_id, 0) + 1
 
         try:
-            lease = self._proxy_pool.reassign_worker(
-                worker_id,
-                bad_proxy_id=old_proxy_id,
-                reason=str(exc),
-                seconds=seconds,
-            )
-            shutdown = getattr(old_worker, "shutdown", None)
-            if shutdown is not None:
-                await shutdown()
-
-            config = self._runtime_config_for_worker(old_worker)
-            snapshot = await asyncio.to_thread(
-                self._runtime_manager.restart_worker,
-                config,
-                proxy_id=lease.proxy_id,
-                chrome_proxy_server=lease.chrome_proxy_server,
-            )
-            if snapshot and snapshot.get("devtools_ok") is False:
-                raise RuntimeError("Chrome DevTools 端口未恢复")
-
-            new_worker = self._worker_factory(old_worker, lease)
-            probe = getattr(new_worker, "probe_ready", None)
-            if probe is not None:
-                await probe()
-            self._replace_worker(worker_id, new_worker)
-            with self._lock:
-                if old_proxy_id:
-                    self._previous_proxy_id[worker_id] = old_proxy_id
-                self._runtime_snapshot[worker_id] = snapshot or {}
-                self._cooldown_until.pop(worker_id, None)
-                self._cooldown_reason.pop(worker_id, None)
-                self._last_recovery_error.pop(worker_id, None)
-                self._login_required.discard(worker_id)
-            logger.info(
-                "[boss-worker-pool] worker=%s 已切换代理 %s -> %s 并完成 Chrome 重启",
-                worker_id,
-                old_proxy_id,
-                lease.proxy_id,
-            )
+            from services.boss_control.worker_moves import recover
+            await recover(self, worker_id, seconds)
             return True
         except Exception as recovery_exc:
-            if self._proxy_pool is not None:
-                self._proxy_pool.release_worker(worker_id)
             with self._lock:
                 self._last_recovery_error[worker_id] = str(recovery_exc)
             recovery_text = f"{exc} {recovery_exc}"
@@ -1575,6 +1594,14 @@ def _configured_boss_workers() -> List[BossZhipinClient]:
     from services.boss_control.files import ACTIVE, RUNTIME, read_json, pool_entries
     managed = read_json(ACTIVE, {})
     if managed:
+        # A metadata-only commit may have advanced ACTIVE before the collector
+        # acknowledged the new revision. Both versions share identical listeners.
+        from services.boss_control.files import PRIVATE, atomic_json
+        journal = read_json(PRIVATE / "bindings-journal.json", {})
+        if managed["revision"] in journal.get("versions", []):
+            state = read_json(RUNTIME / "proxy-state.json", {})
+            if state.get("revision") in journal["versions"] and state["revision"] != managed["revision"]:
+                atomic_json(RUNTIME / "proxy-state.json", {**state, "revision": managed["revision"]})
         workers_config = managed["snapshot"]["workers"]
         proxy_pool_config = pool_entries(managed["snapshot"])
     _configured_proxy_pool = (
@@ -1604,14 +1631,7 @@ def _configured_boss_workers() -> List[BossZhipinClient]:
         proxy_id = item.get("proxy_id")
         proxy_url = item.get("proxy_url")
         chrome_proxy_server = item.get("chrome_proxy_server")
-        # ⚠️ per_worker_concurrency = 该 worker（单 Chrome profile）同时处理的 unit 数。
-        # 这才是**真正生效**的单 profile 并发闸门（覆盖全局 BOSS_ZHIPIN_MAX_CONCURRENCY，
-        # 后者仅在未配置 workers 文件时兜底）。改 .env 的 BOSS_ZHIPIN_MAX_CONCURRENCY 对
-        # 已配 BOSS_ZHIPIN_WORKERS_FILE 的部署**无效**，必须改这里的 boss-workers.json。
-        #
-        # 强烈建议保持 = 1（严格串行）。>1 会让同一 profile 上多个 unit 的 __zp_stoken__
-        # 互相挤失效（profile 级共享令牌），高频 code=37 重铸 → BOSS 风控封禁的主要根因。
-        # 提吞吐请加 worker（多 profile/账号/代理），不要调高本值。详见 _single_profile_concurrency。
+        # 此值控制客户端会话池，节点接单容量由 Worker 池独立判断。
         per_worker_concurrency = item.get("per_worker_concurrency", 1)
         if worker_id in seen_worker_ids:
             raise ValueError(f"BOSS_ZHIPIN_WORKERS worker_id 重复: {worker_id}")
@@ -1696,6 +1716,9 @@ def get_boss_client():
             else BossWorkerPoolClient([BossZhipinClient()], health_file=_PROJECT_ROOT / _settings.BOSS_ZHIPIN_WORKER_STATE_ROOT / "health" / "workers.json")
         )
         from services.boss_control.files import RUNTIME, read_json
+        from services.boss_control.files import ACTIVE
+        managed = read_json(ACTIVE, {})
+        _shared_client._expected = {w["worker_id"]: w["proxy_id"] for w in managed.get("snapshot", {}).get("workers", [])}
         _shared_client._control_paused = bool(read_json(RUNTIME / "maintenance.json", {}).get("maintenance"))
         _shared_client._control_disabled = set(read_json(RUNTIME / "paused-workers.json", []))
     return _shared_client

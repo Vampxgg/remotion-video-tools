@@ -346,6 +346,38 @@ async def report_md(date: str):
     return HTMLResponse(content=page)
 
 
+_CREDIT_VIEW = "https://xpilot-credit-view.azurewebsites.net/api/usage/credits"
+
+
+def _credit_redirect(suffix: str = "") -> RedirectResponse:
+    # Keep the public report host outside the private dashboard's session boundary.
+    return RedirectResponse(
+        url=_CREDIT_VIEW + suffix,
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@router.get("/usage/credits", summary="创业赠金监控（独立认证）")
+async def credit_dashboard():
+    return _credit_redirect()
+
+
+@router.get("/usage/credits/history", summary="赠金报告历史快照")
+async def credit_history():
+    return _credit_redirect("/history")
+
+
+@router.get("/usage/credits/status", summary="赠金监控最近运行状态")
+async def credit_status():
+    return _credit_redirect("/status")
+
+
+@router.get("/usage/credits/report/{date}", summary="指定日期的赠金报告")
+async def credit_snapshot(date: dt.date):
+    return _credit_redirect("/report/" + date.isoformat())
+
+
 @router.get("/usage/status", summary="调度器状态与最近一次运行")
 async def status_report():
     """返回调度器开关、下次触发时间、最近一次运行结果。"""
@@ -417,6 +449,7 @@ _INDEX_PAGE_TEMPLATE = """<!DOCTYPE html>
 </style></head>
 <body><div class="wrap">
   <h1>Azure 模型消耗报告</h1>
+  <p><a class="btn primary" href="/api/usage/credits">创业赠金监控中心 · 密码访问 ↗</a></p>
   <div class="sub">共 <b>{count}</b> 份报告 · 下一次自动生成：<b>{next_run}</b></div>
   <table>
     <thead><tr><th>日期(北京自然日)</th><th style="text-align:right">预览</th></tr></thead>

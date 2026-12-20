@@ -30,7 +30,7 @@ services:
     restart: always
     # 仅绑定到本机回环，避免缓存层直接暴露到外网
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:6389:6379"
     volumes:
       - ./volumes/redis_data:/data
     # 默认参数：appendonly 关闭、最大内存策略 allkeys-lru，适合做"可丢失"的搜索缓存
@@ -53,15 +53,18 @@ services:
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD}
     ports:
       # 5672: AMQP 协议端口，供应用程序连接（仅本机）
-      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:5682:5672"
       # 15672: Web 管理界面的端口（仅本机）
-      - "127.0.0.1:15672:15672"
+      - "127.0.0.1:15682:15672"
     volumes:
-      # 将 RabbitMQ 的元数据（如队列、交换机定义）持久化
-      - ./volumes/rabbitmq_data:/var/lib/rabbitmq
+      # Windows 目录挂载无法保留 Erlang Cookie 所需的仅属主可读权限。
+      - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
       # 添加健康检查，确保 RabbitMQ 服务正常运行
       test: [ "CMD", "rabbitmq-diagnostics", "check_port_connectivity" ]
       interval: 30s
       timeout: 10s
       retries: 5
+
+volumes:
+  rabbitmq_data:

@@ -24,7 +24,10 @@ def now() -> datetime:
 
 
 def operation_public(op: ControlOperation) -> dict:
-    return {"id": op.id, "kind": op.kind, "status": op.status, "phase": op.phase,
+    return {"worker_id": op.payload.get("worker_id"), "action": op.payload.get("action"),
+            "scope": "worker" if op.kind == "worker" else "global",
+            "before": op.payload.get("before"), "target": op.payload.get("proxy_id"),
+            "revision": op.payload.get("expected_version"), "id": op.id, "kind": op.kind, "status": op.status, "phase": op.phase,
             "result": op.result, "cancel_requested": op.cancel_requested,
             "created_at": op.created_at.isoformat(), "updated_at": op.updated_at.isoformat()}
 
@@ -36,6 +39,14 @@ class Repository:
     async def initialize(self, initial: dict | None = None) -> None:
         async with self.sessions.begin() as db:
             await db.execute(text("SELECT pg_advisory_xact_lock(292719090)"))
+            # Existing installations store operation metadata in JSONB.
+            await db.execute(text("""CREATE UNIQUE INDEX IF NOT EXISTS boss_active_worker_owner
+                ON boss_control_operations ((payload->>'worker_id'))
+                WHERE kind='worker' AND status IN ('running','waiting','attention')"""))
+            await db.execute(text("""CREATE UNIQUE INDEX IF NOT EXISTS boss_active_proxy_owner
+                ON boss_control_operations ((payload->>'proxy_id'))
+                WHERE kind='worker' AND status IN ('running','waiting','attention')
+                  AND payload->>'action'='switch'"""))
             if await db.get(ControlState, 1):
                 return
             snapshot = initial if initial is not None else legacy_snapshot()
@@ -105,6 +116,41 @@ class Repository:
             db.add(ControlImport(id=identity(), revision_id=key, filename=filename, digest=hashlib.sha256(content).hexdigest(), mode=mode, preview=preview))
         return {"revision_id": key, "expected_version": expected, "preview": preview, "nodes": [n.public() for n in nodes]}
 
+    @staticmethod
+    def _active_workers():
+        return select(ControlOperation).where(ControlOperation.kind == "worker",
+            ControlOperation.status.in_(["running", "waiting", "attention"]))
+
+    async def pending_workers(self):
+        async with self.sessions() as db:
+            return list((await db.scalars(self._active_workers())).all())
+
+    async def reserve_worker(self, payload):
+        async with self.sessions.begin() as db:
+            state = await db.get(ControlState, 1, with_for_update=True)
+            token = payload.get("idempotency_key")
+            key = hashlib.sha256(("worker:" + token).encode()).hexdigest() if token else identity()
+            existing = await db.get(ControlOperation, key)
+            if existing:
+                if any(existing.payload.get(k) != payload.get(k) for k in ("worker_id", "action", "proxy_id")):
+                    raise ControlError("操作编号已用于其他请求")
+                return existing.id, False
+            if state.active_revision != payload["expected_version"]:
+                raise ControlError("配置版本已变化，请重新预览")
+            if state.operation_id and (await db.get(ControlOperation, state.operation_id)).kind != "check":
+                raise ControlError("全局操作正在执行")
+            for op in (await db.scalars(self._active_workers())).all():
+                if op.payload["worker_id"] == payload["worker_id"]:
+                    if payload["action"] == op.payload["action"] == "verify":
+                        return op.id, False
+                    raise ControlError("该 Worker 正在执行其他操作")
+                if (op.payload["action"] == payload["action"] == "switch"
+                        and op.payload["proxy_id"] == payload["proxy_id"]):
+                    raise ControlError("目标代理正在被其他 Worker 预留")
+            db.add(ControlOperation(id=key, kind="worker", status="running", phase="queued",
+                                    payload=payload, result={}))
+            return key, True
+
     async def reserve(self, kind: str, payload: dict, expected: str | None = None) -> str:
         async with self.sessions.begin() as db:
             state = await db.get(ControlState, 1, with_for_update=True)
@@ -127,6 +173,8 @@ class Repository:
     async def progress(self, key: str, phase: str, result: dict | None = None, status: str = "running") -> None:
         async with self.sessions.begin() as db:
             op = await db.get(ControlOperation, key, with_for_update=True)
+            if op.cancel_requested and phase not in {"waiting_idle", "waiting_timeout", "recovery_required"} and op.kind == "worker":
+                raise ControlError("操作已取消")
             op.phase, op.status, op.updated_at = phase, status, now()
             if result is not None:
                 op.result = result
@@ -135,7 +183,7 @@ class Repository:
         async with self.sessions.begin() as db:
             state = await db.get(ControlState, 1, with_for_update=True)
             op = await db.get(ControlOperation, key, with_for_update=True)
-            op.status, op.result, op.updated_at = status, result, now()
+            op.status, op.result, op.updated_at = status, {**(op.result or {}), **result}, now()
             if state.operation_id == key:
                 state.operation_id = None
             db.add(ControlEvent(id=identity(), operation_id=key, message=f"{op.kind}: {status}"))
@@ -178,9 +226,16 @@ class Repository:
             return [{"node_id": r.node_id, "operation_id": r.operation_id, "fingerprint": r.fingerprint,
                      "checked_at": r.created_at.isoformat(), **r.result} for r in (await db.scalars(query)).all()]
 
-    async def history(self) -> dict:
+    async def history(self, worker_id=None, action=None, status=None) -> dict:
         async with self.sessions() as db:
-            operations = (await db.scalars(select(ControlOperation).order_by(ControlOperation.created_at.desc()).limit(100))).all()
+            query = select(ControlOperation)
+            if worker_id:
+                query = query.where(ControlOperation.payload["worker_id"].astext == worker_id)
+            if action:
+                query = query.where(ControlOperation.payload["action"].astext == action)
+            if status:
+                query = query.where(ControlOperation.status == status)
+            operations = (await db.scalars(query.order_by(ControlOperation.created_at.desc()).limit(100))).all()
             revisions = (await db.scalars(select(ControlRevision).order_by(ControlRevision.created_at.desc()).limit(100))).all()
             imports = (await db.scalars(select(ControlImport).order_by(ControlImport.created_at.desc()).limit(100))).all()
             events = (await db.scalars(select(ControlEvent).order_by(ControlEvent.created_at.desc()).limit(100))).all()

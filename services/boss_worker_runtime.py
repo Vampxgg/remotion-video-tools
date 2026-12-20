@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
 import httpx
+import psutil
 
 
 ProcessStarter = Callable[[str, List[str]], Any]
@@ -62,6 +63,7 @@ class BossWorkerRuntimeManager:
         self._profile_root = Path(profile_root)
         self._state_root = Path(state_root)
         self._devtools_timeout = devtools_timeout
+        self._real_process = process_stopper is None
         self._process_starter = process_starter or _start_process
         self._process_stopper = process_stopper or _stop_process
         self._devtools_checker = devtools_checker or _check_devtools
@@ -100,6 +102,7 @@ class BossWorkerRuntimeManager:
         if (
             snapshot.get("proxy_id") == proxy_id
             and snapshot.get("chrome_proxy_server") == chrome_proxy_server
+            and self._owned(int(snapshot.get("pid") or 0), config, chrome_proxy_server, check_proxy=True)
             and self._devtools_checker(config.host, config.port, 1.0)
         ):
             snapshot["devtools_ok"] = True
@@ -151,6 +154,30 @@ class BossWorkerRuntimeManager:
         )
         return snapshot
 
+    def _owned(self, pid, config, proxy=None, *, check_proxy=False):
+        if not self._real_process:
+            return True
+        try:
+            proc = psutil.Process(pid)
+            args = proc.cmdline()
+            profile = next((a.split("=", 1)[1] for a in args if a.startswith("--user-data-dir=")), "")
+            actual = next((a.split("=", 1)[1] for a in args if a.startswith("--proxy-server=")), None)
+            return (proc.name().lower() in {"chrome.exe", "chrome", "chromium", "msedge.exe"}
+                    and not any(a.startswith("--type=") for a in args)
+                    and f"--remote-debugging-port={config.port}" in args
+                    and profile and Path(profile).resolve() == (self._profile_root / config.profile_id).resolve()
+                    and (not check_proxy or proxy == actual))
+        except (psutil.Error, OSError, ValueError):
+            return False
+
+    def observe(self, config, proxy_id, chrome_proxy_server):
+        snap = self.snapshot(config.worker_id)
+        pid = int(snap.get("pid") or 0)
+        owned = bool(pid and self._owned(pid, config, chrome_proxy_server, check_proxy=True))
+        matched = owned and snap.get("proxy_id") == proxy_id
+        ok = bool(matched and self._devtools_checker(config.host, config.port, 1))
+        return {**snap, "devtools_ok": ok, "observed_at": time.time(), "matched": bool(matched)}
+
     def stop_worker(self, worker_id: str, *, config: Optional[WorkerRuntimeConfig] = None) -> bool:
         state_file = self._state_file(worker_id)
         if not state_file.exists():
@@ -168,6 +195,13 @@ class BossWorkerRuntimeManager:
             if config is None:
                 return False
             return self._stop_fallback_processes(config)
+        if self._real_process:
+            if config is None:
+                raise RuntimeError("缺少浏览器归属配置")
+            if not psutil.pid_exists(pid):
+                return self._stop_fallback_processes(config)
+            if not self._owned(pid, config):
+                raise RuntimeError("Chrome 进程归属无法确认")
         self._process_stopper(pid)
         return True
 
@@ -185,7 +219,10 @@ class BossWorkerRuntimeManager:
 
     def _stop_fallback_processes(self, config: WorkerRuntimeConfig) -> bool:
         stopped = False
-        for pid in self._process_finder(config):
+        candidates = self._process_finder(config)
+        if self._real_process and any(not self._owned(pid, config) for pid in candidates):
+            raise RuntimeError("调试端口或 Profile 存在未确认的进程")
+        for pid in candidates:
             if pid <= 0:
                 continue
             self._process_stopper(pid)
@@ -194,8 +231,10 @@ class BossWorkerRuntimeManager:
 
     def _find_processes_by_runtime(self, config: WorkerRuntimeConfig) -> List[int]:
         pids = set(_find_listening_pids(config.port))
-        profile_dir = str((self._profile_root / config.profile_id).resolve())
-        pids.update(_find_chrome_pids_by_profile(profile_dir))
+        # Look only at the Chrome parent. Renderer processes share the same profile.
+        for proc in psutil.process_iter(["name"]):
+            if (proc.info["name"] or "").lower() in {"chrome.exe", "chrome", "chromium", "msedge.exe"} and self._owned(proc.pid, config):
+                pids.add(proc.pid)
         return sorted(pids)
 
 
@@ -253,7 +292,7 @@ def _find_listening_pids(port: int) -> List[int]:
     pids: List[int] = []
     marker = f":{port}"
     for line in result.stdout.splitlines():
-        if marker not in line or "LISTENING" not in line.upper():
+        if marker + " " not in line or "LISTENING" not in line.upper():
             continue
         parts = line.split()
         if not parts:
@@ -265,40 +304,12 @@ def _find_listening_pids(port: int) -> List[int]:
     return pids
 
 
-def _find_chrome_pids_by_profile(profile_dir: str) -> List[int]:
-    if os.name != "nt":
-        return []
-    escaped = profile_dir.replace("'", "''")
-    command = (
-        "$needle = '" + escaped + "'; "
-        "Get-CimInstance Win32_Process -Filter \"name = 'chrome.exe'\" | "
-        "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($needle) } | "
-        "ForEach-Object { $_.ProcessId }"
-    )
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", command],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except Exception:
-        return []
-    pids: List[int] = []
-    for line in result.stdout.splitlines():
-        try:
-            pids.append(int(line.strip()))
-        except ValueError:
-            continue
-    return pids
-
-
 def _check_devtools(host: str, port: int, timeout: float) -> bool:
     deadline = time.monotonic() + max(0.1, timeout)
     url = f"http://{host}:{port}/json/version"
     while time.monotonic() < deadline:
         try:
-            resp = httpx.get(url, timeout=1.0)
+            resp = httpx.get(url, timeout=1.0, trust_env=False)
             if 200 <= resp.status_code < 400:
                 return True
         except Exception:

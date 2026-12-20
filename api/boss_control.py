@@ -12,6 +12,7 @@ import time
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from typing import Literal
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from asyncpg import PostgresError
@@ -20,10 +21,17 @@ from services.boss_control.files import ROOT, RUNTIME, ACTIVE, atomic_json, read
 from services.boss_control.manager import Manager, apply_bindings
 from services.boss_control.instance import InstanceLock
 from services.boss_control.repository import Repository, operation_public
-from services.boss_control.types import ActionRequest, ApplyRequest, CheckRequest, ControlError, EditRequest, Node
+from services.boss_control.worker_commands import preview
+from services.boss_control.types import BindingRequest, ActionRequest, ApplyRequest, CheckRequest, ControlError, EditRequest, Node
 
 PREFIX = "/api/control/v1"
 FRONTEND = ROOT / "frontend/boss-control"
+
+
+class SwitchRequest(ActionRequest):
+    action: Literal["switch"] = "switch"
+    proxy_id: str
+    expected_version: str
 
 
 class Login(BaseModel):
@@ -106,7 +114,7 @@ def create_app(repository: Repository | None = None, *, start_background: bool =
 
     @app.get("/health")
     async def health():
-        return {"service": "boss-control", "ok": True}
+        return {"service": "boss-control", "ok": True, "control_version": 2}
 
     @app.post(PREFIX + "/session")
     async def login(payload: Login):
@@ -161,7 +169,32 @@ def create_app(repository: Repository | None = None, *, start_background: bool =
     @app.get(PREFIX + "/workers")
     async def workers():
         revision, snapshot = await repo.revision()
-        return {"revision": revision, "expected": snapshot["workers"], "runtime": await manager.processes.boss()}
+        try:
+            runtime = await manager.processes.boss()
+            error = None if runtime else "BOSS 服务未运行"
+        except Exception:
+            runtime, error = None, "BOSS 管理接口不可达"
+        checks = await repo.latest_checks()
+        active = [operation_public(op) for op in await repo.pending_workers()]
+        actual = (runtime or {}).get("workers", {})
+        for key, node in actual.items():
+            check = checks.get(node.get("proxy_id"), {})
+            info = runtime.get("proxy_states", {}).get(node.get("proxy_id"), {})
+            if check and check.get("fingerprint") == info.get("fingerprint"):
+                node["node_check"] = {k: check.get(k) for k in ("checked_at","egress_ip","network_state")}
+        return {"revision": revision, "expected": snapshot["workers"], "runtime": runtime,
+                "configuration_drift": configuration_drift(revision, snapshot),
+                "active": active, "error": error, "capacity": (runtime or {}).get("capacity")}
+
+    @app.get(PREFIX + "/workers/{worker_id}")
+    async def worker_detail(worker_id: str):
+        data = await workers()
+        runtime = data["runtime"] or {}
+        if worker_id not in runtime.get("workers", {}):
+            raise ControlError("Worker 未运行")
+        return {"worker": runtime["workers"][worker_id],
+                "events": [e for e in runtime.get("lease_events", []) if e["worker_id"] == worker_id][-10:],
+                "operations": (await repo.history(worker_id=worker_id))["operations"][:10]}
 
     @app.post(PREFIX + "/imports")
     async def upload(file: UploadFile = File(...), mode: str = Form("replace")):
@@ -225,20 +258,50 @@ def create_app(repository: Repository | None = None, *, start_background: bool =
         manager.launch(key)
         return JSONResponse({"operation_id": key}, status_code=202)
 
-    @app.post(PREFIX + "/workers/{worker_id}/actions")
-    async def worker_action(worker_id: str, payload: ActionRequest):
+    async def plan(worker_id, payload, action):
         revision, snapshot = await repo.revision()
-        if worker_id not in {w["worker_id"] for w in snapshot["workers"]}:
-            raise ControlError("worker 不存在")
-        if payload.action == "switch":
-            if not payload.proxy_id:
-                raise ControlError("请选择代理")
-            return await queue_apply(revision, ApplyRequest(expected_version=payload.expected_version, bindings={worker_id: payload.proxy_id}))
-        if payload.action not in {"pause", "resume"}:
-            raise ControlError("worker 操作无效")
-        key = await repo.reserve("service", {"name": "worker:"+worker_id, "action": payload.action})
+        runtime = await manager.processes.boss()
+        if not runtime or runtime.get("revision") != revision or (payload.expected_version and payload.expected_version != revision):
+            raise ControlError("BOSS 未运行或版本变化，请刷新")
+        result = preview(snapshot, runtime, worker_id, action, getattr(payload, "proxy_id", None))
+        if payload.preview_token and payload.preview_token != result["preview_token"]:
+            raise ControlError("配置或租约已变化，请重新预览")
+        return result
+
+    @app.post(PREFIX + "/workers/bindings/preview")
+    async def preview_bindings(payload: BindingRequest):
+        return await plan(payload.worker_id, payload, "bindings")
+
+    @app.post(PREFIX + "/workers/bindings/commit")
+    async def commit_bindings(payload: BindingRequest):
+        if not payload.preview_token:
+            raise ControlError("请先预览关联节点")
+        await plan(payload.worker_id, payload, "bindings")
+        key = await repo.reserve("bindings", {**payload.model_dump(), "action": "bindings"}, payload.expected_version)
         manager.launch(key)
         return JSONResponse({"operation_id": key}, status_code=202)
+
+    @app.post(PREFIX + "/workers/{worker_id}/switch/preview")
+    async def preview_switch(worker_id: str, payload: SwitchRequest):
+        return await plan(worker_id, payload, "switch")
+
+    @app.post(PREFIX + "/workers/{worker_id}/switch")
+    async def switch(worker_id: str, payload: SwitchRequest):
+        if not payload.preview_token or payload.action != "switch":
+            raise ControlError("请先预览代理切换")
+        return await worker_action(worker_id, payload)
+
+    @app.post(PREFIX + "/workers/{worker_id}/actions")
+    async def worker_action(worker_id: str, payload: ActionRequest):
+        if payload.action not in {"pause", "resume", "verify", "switch", "restart", "check_exit"}:
+            raise ControlError("Worker 操作无效")
+        result = await plan(worker_id, payload, payload.action)
+        command = {**payload.model_dump(), "worker_id": worker_id, "before": result["before"],
+                   "preview_token": result["preview_token"], "expected_version": result["expected_version"]}
+        key, created = await repo.reserve_worker(command)
+        if created:
+            manager.launch(key)
+        return JSONResponse({"operation_id": key, "created": created}, status_code=202)
 
     @app.get(PREFIX + "/operations/{key}")
     async def operation(key: str):
@@ -262,8 +325,8 @@ def create_app(repository: Repository | None = None, *, start_background: bool =
         return {"ok": True}
 
     @app.get(PREFIX + "/history")
-    async def history():
-        return await repo.history()
+    async def history(worker_id: str | None = None, action: str | None = None, status: str | None = None):
+        return await repo.history(worker_id, action, status)
 
     @app.get("/")
     async def index():

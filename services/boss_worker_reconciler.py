@@ -1,25 +1,13 @@
 # -*- coding: utf-8 -*-
 """BOSS Chrome worker 启动编排（reconcile）。
 
-在 boss_server 单进程启动时调用，以 ``secrets/boss-workers.json`` 为唯一真相，
-自动完成：
-
-1. 清理：杀掉 DrissionPage 自起的临时 profile 浏览器；删除配置里已不存在的
-   孤儿运行态状态文件（如从 3 个 worker 缩到 2 个后残留的 ``boss-c.json``）。
-2. 对齐：遍历配置里的每个 worker，逐个 ``ensure_worker``——端口已在监听且代理
-   一致就复用，否则用绝对路径重启 Chrome。
-3. 验证：每个 worker 打开 ``https://httpbin.org/ip`` 校验出口 IP，把结果写进
-   report 与日志，用户可直观核对出口是否正确；随后把页面停在 BOSS 搜索首页。
-
-这样一条 ``uvicorn boss_server:app --workers 1`` 命令即可完成清理+对齐+验证，
-不再需要手动 kill / 跑 ps1 / 查端口。
+在服务启动或管理面板应用配置时，对齐传入的 Worker 列表。
+清理孤立状态文件，按端口与代理绑定复用或重启 Chrome。
+出口检测结果只描述本次网络检查。账号验证及接单能力由 Worker 池管理。
 """
 
 from __future__ import annotations
 
-import os
-import subprocess
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -29,8 +17,6 @@ from utils.settings import settings as _settings
 
 logger = setup_module_logger(__name__, "logs/boss/reconciler.log")
 
-# BOSS 搜索首页（park 页面用），与 boss_zhipin_client.SEARCH_PAGE_URL 一致
-_BOSS_SEARCH_PAGE_URL = "https://www.zhipin.com/web/geek/jobs"
 _EGRESS_CHECK_URL = "https://httpbin.org/ip"
 
 
@@ -43,13 +29,8 @@ def reconcile_workers(workers: List[Any], manager: Any) -> Dict[str, Any]:
     """
     configured_ids = {_worker_id(w) for w in workers}
 
-    # ── 1. 清理临时浏览器 ──
-    temp_pids = _find_temp_drissionpage_pids()
-    for pid in temp_pids:
-        logger.warning("清理 DrissionPage 临时浏览器 pid=%s", pid)
-        _stop_pid(pid)
-
-    # ── 1b. 清理孤儿状态文件 ──
+    # Temporary Chrome instances have no proven ownership by this service.
+    # 仅清理未配置节点的状态文件。
     _clean_orphan_state_files(manager, configured_ids)
 
     # ── 2 + 3. 逐 worker 对齐并验证 ──
@@ -143,7 +124,7 @@ def _clean_orphan_state_files(manager: Any, configured_ids: set) -> None:
 
 
 def _probe_egress_ip(host_port: str) -> Optional[str]:
-    """连接 worker 的 Chrome，打开 httpbin 校验出口 IP，并把页面停在搜索首页。
+    """连接 worker 的 Chrome，打开 httpbin 校验出口 IP，并关闭探测标签页。
 
     连不上（端口未起/未监听）返回 None。绝不自起临时浏览器（走 existing_only）。
     """
@@ -163,11 +144,6 @@ def _probe_egress_ip(host_port: str) -> Optional[str]:
     except Exception as exc:
         logger.error("worker %s 出口探测失败: %s", host_port, exc)
     finally:
-        # 停回搜索首页，供采集直接复用
-        try:
-            page.get(_BOSS_SEARCH_PAGE_URL)
-        except Exception:
-            pass
         try:
             page.close()
         except Exception:
@@ -188,47 +164,3 @@ def _extract_origin(text: str) -> Optional[str]:
     except Exception:
         pass
     return None
-
-
-def _find_temp_drissionpage_pids() -> List[int]:
-    """查找所有 --user-data-dir 落在 Temp\\DrissionPage\\userData 的 chrome.exe。"""
-    if os.name != "nt":
-        return []
-    command = (
-        "Get-CimInstance Win32_Process -Filter \"name = 'chrome.exe'\" | "
-        "Where-Object { $_.CommandLine -and $_.CommandLine -match 'DrissionPage\\\\userData' } | "
-        "ForEach-Object { $_.ProcessId }"
-    )
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", command],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except Exception:
-        return []
-    pids: List[int] = []
-    for line in result.stdout.splitlines():
-        try:
-            pids.append(int(line.strip()))
-        except ValueError:
-            continue
-    return pids
-
-
-def _stop_pid(pid: int) -> None:
-    if pid <= 0:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        return
-    try:
-        os.kill(pid, 15)
-    except ProcessLookupError:
-        pass

@@ -76,10 +76,6 @@ def test_reconcile_cleans_orphan_state_and_ensures_configured_workers(tmp_path, 
     ]
     manager = _FakeManager(state_root, profile_root)
 
-    # mock 临时浏览器查杀
-    killed_temp = []
-    monkeypatch.setattr(rec, "_find_temp_drissionpage_pids", lambda: [777, 888])
-    monkeypatch.setattr(rec, "_stop_pid", lambda pid: killed_temp.append(pid))
     # mock 出口验证：返回代理出口 IP
     monkeypatch.setattr(rec, "_probe_egress_ip", lambda host_port: "104.28.152.154")
 
@@ -90,8 +86,8 @@ def test_reconcile_cleans_orphan_state_and_ensures_configured_workers(tmp_path, 
     # 孤儿状态文件被删除
     assert not (state_root / "boss-c.json").exists()
     assert (state_root / "boss-a.json").exists()
-    # 临时浏览器被杀
-    assert set(killed_temp) == {777, 888}
+    # 仅接管配置中有明确归属的浏览器。
+    assert manager.stopped == []
     # report 汇总正确
     assert report["expected"] == 2
     assert report["started"] == 2
@@ -113,8 +109,6 @@ def test_reconcile_marks_worker_not_ok_when_egress_probe_fails(tmp_path, monkeyp
     ]
     manager = _FakeManager(state_root, profile_root)
 
-    monkeypatch.setattr(rec, "_find_temp_drissionpage_pids", lambda: [])
-    monkeypatch.setattr(rec, "_stop_pid", lambda pid: None)
     # 出口探测失败（连不上/未起）→ egress_ip=None, ok=False
     monkeypatch.setattr(rec, "_probe_egress_ip", lambda host_port: None)
 

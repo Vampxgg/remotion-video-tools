@@ -122,7 +122,7 @@ class Processes:
             if await asyncio.to_thread(self.find, "boss"):
                 raise ControlError("BOSS 正在启动或管理接口不可达，无法确认占用状态")
             return None
-        async with httpx.AsyncClient(trust_env=False, timeout=120 if action == "reload" else 5) as client:
+        async with httpx.AsyncClient(trust_env=False, timeout=180 if action in {"reload", "worker-command"} else 5) as client:
             try:
                 response = await client.request("GET" if payload is None else "POST", f"http://127.0.0.1:2926/internal/control/{action}",
                                                 headers={"x-control-key": service_secret()}, json=payload)
@@ -130,6 +130,8 @@ class Processes:
                 if await asyncio.to_thread(self.find, "boss"):
                     raise ControlError("BOSS 进程存在但管理接口不可达，不能确认占用状态")
                 return None
+        if response.status_code == 409:
+            raise ControlError(response.json().get("detail", "操作被拒绝"))
         if response.status_code != 200:
             raise ControlError("BOSS 管理接口不可用或操作被拒绝，请确认服务已升级")
         return response.json()

@@ -14,6 +14,7 @@ class RuntimeCommand(BaseModel):
     revision: str = ""
     worker_id: str = ""
     action: str = ""
+    command: dict = Field(default_factory=dict)
     evidence: dict = Field(default_factory=dict)
 
 
@@ -24,6 +25,9 @@ async def manage(action: str, payload: RuntimeCommand | None = None, x_control_k
     from services.boss_control.boss_runtime import runtime
     command = payload or RuntimeCommand()
     try:
+        if action == "worker-command":
+            from services.boss_control.worker_commands import runtime_command
+            return await runtime_command(runtime, command.owner, command.action, command.command)
         async with runtime.action_lock:
             if action == "status":
                 return runtime.status()

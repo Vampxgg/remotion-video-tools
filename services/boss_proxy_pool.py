@@ -91,6 +91,10 @@ class BossProxyPool:
         self._round_robin_cursor = 0
         self._entries: Dict[str, _ProxyEntry] = {}
         self._worker_leases: Dict[str, str] = {}
+        self.moves = {}
+        self.versions = {}
+        self.events = []
+        self.frozen = None
         self._lock = threading.RLock()
         seen_urls: set[str] = set()
 
@@ -133,6 +137,10 @@ class BossProxyPool:
             saved = json.loads(self._state_path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             return
+        if saved.get("revision") == self._revision:
+            self.moves = saved.get("moves", {})
+            self.versions = saved.get("versions", {})
+        self.events = saved.get("events", [])[-100:]
         for proxy_id, record in saved.get("entries", {}).items():
             entry = self._entries.get(proxy_id)
             if entry is None or record.get("fingerprint") != entry.fingerprint:
@@ -142,6 +150,7 @@ class BossProxyPool:
             entry.egress_ip = record.get("egress_ip")
             entry.egress_checked_at = record.get("egress_checked_at", 0)
             entry.unhealthy = bool(record.get("unhealthy"))
+            entry.health_checked = bool(record.get("health_checked", entry.egress_ip))
             worker = record.get("worker")
             if saved.get("revision") == self._revision and worker and entry.enabled:
                 entry.lease_worker_id = worker
@@ -154,10 +163,74 @@ class BossProxyPool:
         entries = {key: {"fingerprint": e.fingerprint, "worker": e.lease_worker_id,
                          "retry_at": time.time() + max(0, (e.cooldown_until or 0) - time.monotonic()),
                          "egress_ip": e.egress_ip, "egress_checked_at": e.egress_checked_at,
-                         "unhealthy": e.unhealthy} for key, e in self._entries.items()}
+                         "unhealthy": e.unhealthy, "health_checked": e.health_checked} for key, e in self._entries.items()}
         temp = self._state_path.with_suffix(".tmp")
-        temp.write_text(json.dumps({"revision": self._revision, "entries": entries}), encoding="utf-8")
+        temp.write_text(json.dumps({"revision": self._revision, "entries": entries, "moves": self.moves, "versions": self.versions, "events": self.events}), encoding="utf-8")
         os.replace(temp, self._state_path)
+
+    def reserve_move(self, worker, owner, target=None, *, automatic=False):
+        """Keep the old lease until the new browser is confirmed. Persist before mutation."""
+        with self._lock:
+            old = self._worker_leases.get(worker)
+            if not old or self.frozen or worker in self.moves:
+                raise ValueError("租约不存在或正在变更")
+            entry = self._next_available_entry(exclude_proxy_id=old) if automatic else self._entries.get(target)
+            if not entry:
+                raise ValueError("没有可用的目标代理")
+            if old != entry.proxy_id:
+                self._assert_entry_available(entry, requested_by=worker, check_health=True)
+                if not automatic and not entry.health_checked:
+                    raise ValueError("目标代理尚未通过网络检测")
+            self.moves[worker] = dict(owner=owner, old=old, target=entry.proxy_id, automatic=automatic,
+                                      started_at=time.time(), phase="reserved")
+            try:
+                self._save_state()
+            except Exception:
+                del self.moves[worker]
+                raise
+            return entry.to_lease()
+
+    def move_phase(self, worker, phase):
+        with self._lock:
+            self.moves[worker]["phase"] = phase
+            self._save_state()
+
+    def finish_move(self, worker, owner, *, commit=False, cooldown=0, outcome=None):
+        import copy
+        with self._lock:
+            move = self.moves[worker]
+            old, new = move["old"], move["target"]
+            if move["owner"] != owner or self._worker_leases.get(worker) != old:
+                raise ValueError("租约已变化")
+            previous = {k: copy.copy(self._entries[k]) for k in (old, new)}
+            version = self.versions.get(worker, 0)
+            events = self.events
+            if commit:
+                if old != new:
+                    node = self._entries[new]
+                    if node.unhealthy or not node.enabled or (node.cooldown_until or 0) > time.monotonic() or node.lease_worker_id:
+                        raise ValueError("切换期间代理状态变化")
+                    before = self._entries[old]
+                    before.lease_worker_id = None
+                    before.last_lease_worker_id = worker
+                    before.replaced_by = new
+                    if cooldown:
+                        before.cooldown_until = time.monotonic() + cooldown
+                    node.lease_worker_id = worker
+                    self._worker_leases[worker] = new
+                self.versions[worker] = version + 1
+            del self.moves[worker]
+            self.events = (events + [{**move, "worker_id": worker, "time": time.time(),
+                                     "outcome": outcome or ("committed" if commit else "rolled_back")}])[-100:]
+            try:
+                self._save_state()
+            except Exception:
+                self.moves[worker] = move
+                self._entries.update(previous)
+                self.versions[worker] = version
+                self._worker_leases[worker] = old
+                self.events = events
+                raise
 
     def restored_lease(self, worker_id: str) -> Optional[ProxyLease]:
         with self._lock:
@@ -305,6 +378,10 @@ class BossProxyPool:
                 statuses[proxy_id] = {
                     "state": state,
                     "lease_worker_id": entry.lease_worker_id,
+                    "reserved_by": next((k for k,m in self.moves.items() if m["target"] == proxy_id), None),
+                    "health_checked": entry.health_checked,
+                    "fingerprint": entry.fingerprint,
+                    "cooldown_until": time.time() + entry.cooldown_until - now if cooling else None,
                     "last_lease_worker_id": entry.last_lease_worker_id,
                     "replaced_by": entry.replaced_by,
                     "local_proxy_url_masked": self._mask_url(entry.local_proxy_url),
@@ -341,6 +418,8 @@ class BossProxyPool:
         requested_by: str,
         check_health: bool = False,
     ) -> None:
+        if any(m["target"] == entry.proxy_id for m in self.moves.values()):
+            raise ValueError("代理已被预留")
         if not entry.enabled:
             raise ValueError(f"BOSS_ZHIPIN_PROXY_POOL proxy_id={entry.proxy_id} 已禁用")
         if check_health:

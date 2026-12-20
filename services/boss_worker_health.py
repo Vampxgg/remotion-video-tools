@@ -27,7 +27,7 @@ class BossWorkerHealth:
         for worker in self._workers:
             worker_id = self._worker_id(worker)
             record = saved.get(worker_id, {})
-            if record.get("binding") != self._health_binding(worker):
+            if record.get("binding") not in {self._health_binding(worker), self._health_binding(worker, legacy=True)}:
                 continue
             self._health_records[worker_id] = record
             if record.get("reason_kind") in {"login_required", "account_restricted"}:
@@ -40,10 +40,10 @@ class BossWorkerHealth:
                 record["state"] = "unknown"
                 record["error"] = "服务重启，需重新验证"
 
-    def _health_binding(self, worker):
+    def _health_binding(self, worker, legacy=False):
         value = [self._worker_id(worker), getattr(worker, "profile_id", None),
                  getattr(worker, "_browser_host_port", None)]
-        return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+        return hashlib.sha256(json.dumps(value if legacy else value[:2]).encode()).hexdigest()
 
     def _save_health_locked(self):
         if self._health_file is None:
@@ -117,16 +117,26 @@ class BossWorkerHealth:
 
         task.add_done_callback(finished)
 
-    def begin_verification(self, *, manual=False, worker_id=None):
+    def record_failure(self, key, exc):
+        from services.boss_zhipin_client import _boss_access_error_kind
+        with self._lock:
+            self._record_health_locked(key, last_business={"state": _boss_access_error_kind(exc),
+                                      "at": time.time(), "instance_id": self._instance_id})
+
+    def begin_verification(self, *, manual=False, worker_id=None, started=None, allow_paused=False):
         """Return existing operations on duplicate requests; never overlap collection."""
-        if getattr(self, "_control_paused", False):
-            return self.worker_status()
         chosen = [w for w in self._workers if worker_id is None or self._worker_id(w) == worker_id]
         if not chosen:
             raise ValueError("未知 worker")
         for worker in chosen:
             key = self._worker_id(worker)
             with self._lock:
+                reasons = set(self._blockers_locked(worker, time.monotonic()))
+                allowed = {"unverified", "login_required", "account_restricted"}
+                if manual and allow_paused:
+                    allowed.add("paused")
+                if reasons - allowed:
+                    continue
                 if key in self._recovering or self._in_flight.get(key, 0):
                     continue
                 if self._cooldown_until.get(key, 0) > time.monotonic():
@@ -139,6 +149,8 @@ class BossWorkerHealth:
                 self._recovering.add(key)
                 self._record_health_locked(key, state="checking", operation_id=uuid4().hex,
                                            checked_at=time.time(), error=None)
+                if started is not None:
+                    started.add(key)
             self._verification_tasks[key] = asyncio.create_task(self._verify_worker(worker))
         return self.worker_status()
 
@@ -208,3 +220,9 @@ class BossWorkerHealth:
                 if not deferred and (probe is None or probe.done()):
                     self._recovering.discard(key)
             self._verification_tasks.pop(key, None)
+            with self._lock:
+                record = self._health_records[key]
+                self._record_health_locked(key, last_verification={
+                    "state": record.get("state"), "operation_id": record.get("operation_id"),
+                    "checked_at": time.time(), "instance_id": self._instance_id,
+                    "proxy_id": getattr(worker, "proxy_id", None), "reason_kind": record.get("reason_kind")})

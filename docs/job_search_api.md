@@ -350,6 +350,7 @@ GET  /api/jobs/region-search/filters
 | `detail_level_applied` | 该来源应用的数据深度 |
 | `error` | 错误信息，成功时为 `null` |
 | `warnings` | 非致命警告 |
+| `error_code` / `failure_layer` | 结构化失败原因和发生层级，参见[岗位采集能力接口](job_source_health.md) |
 | `worker_id` | BOSS 多 worker 模式下本次采集使用的 worker；其他来源为 `null` |
 | `worker_status` | BOSS 多 worker 模式下的 worker 健康/冷却与代理快照；代理 URL 只返回脱敏后的 `local_proxy_url_masked`，其他来源为 `null` |
 
@@ -641,14 +642,14 @@ curl -X POST "http://127.0.0.1:2906/api/jobs/region-search" \
 - BOSS 更依赖城市编码，例如深圳 `101280600`。
 - 如果调用方知道 BOSS 城市编码，建议传 `platform_hints.boss_city_code`。
 - BOSS 列表接口不包含完整岗位职责。
-- 当 `detail_level=description` 时，服务端会逐条打开详情页提取 `.job-sec-text`。
+- 当 `detail_level=description` 时，服务端逐条获取详情，必要时回退到浏览器。
 - BOSS 依赖已登录 Chrome 调试端口和页面正常加载。
 - 遇到登录失效、验证码、环境异常、空响应或风控时，该来源可能失败；错误信息会包含关键词、城市编码、页码和响应摘要。
-- 单 Chrome profile 模式下，`BOSS_ZHIPIN_MAX_CONCURRENCY` 只允许 1 或 2；需要更高总并发时，应配置 `BOSS_ZHIPIN_WORKERS`，用多个独立账号 / Chrome profile / 调试端口 / 稳定代理出口组成 worker 池。
+- 主服务通过 `GET /api/jobs/sources/boss_zhipin/health` 透传节点快照。使用 `dispatchable_workers` 和 `can_accept` 判断容量。验证方式与故障分类见[岗位采集能力接口](job_source_health.md)。
 - 推荐使用 `BOSS_ZHIPIN_PROXY_POOL` + worker `proxy_id` 做稳定租约。代理池配置的是本地可消费 HTTP/SOCKS 端口，例如 `http://127.0.0.1:18081`，不是 VLESS/CF 优选入口 IP；VLESS/Clash 节点必须先由 Clash/mihomo 或认证转发器暴露为本地端口。
 - Chrome 启动时必须使用与 worker `local_proxy_url` 对应的 `chrome_proxy_server`，例如 `--proxy-server="http=127.0.0.1:18081;https=127.0.0.1:18081"`。只给 httpx 配 `proxy_url` 而 Chrome 不走同出口，会导致 Chrome 铸造的 `__zp_stoken__` 与 API 请求出口不一致。
 - 旧式 worker `proxy_url` 仍兼容，但它只作用于 httpx；使用旧式配置时需手工确认 Chrome 进程同出口。
-- 多 worker 模式下，单 worker 风控会同步冷却对应代理；全部 worker 冷却时，BOSS 来源才整体不可用。
+- 节点冷却仅影响对应节点。来源级保护、服务维护或没有空闲可用节点时，可接单数为零。
 
 代理池配置示例：
 
@@ -767,18 +768,9 @@ BOSS_PROXY_TIMEOUT_SEC=95
 
 #### 9.2.2 Chrome worker 自动编排（免手动运维）
 
-当 `BOSS_ZHIPIN_MANAGE_CHROME_WORKERS=true` 时，`boss_server` 启动会以
-`secrets/boss-workers.json` 为唯一真相，在 lifespan 内自动完成一轮 reconcile，
-不再需要手动 kill 进程 / 跑 `start_boss_workers.ps1` / 查端口：
+当 `BOSS_ZHIPIN_MANAGE_CHROME_WORKERS=true` 时，`boss_server` 启动后按生效配置对齐浏览器。管理面板已应用的版本优先于环境变量和配置文件。托管模式请在面板中预览并应用变更。
 
-1. 清理：杀掉 DrissionPage 自起的临时 profile 浏览器（`%TEMP%\DrissionPage\userData\*`）；
-   删除配置里已不存在的孤儿运行态状态文件（如从 3 个 worker 缩到 2 个后残留的 `boss-c.json`）。
-2. 对齐：遍历配置里每个 worker 逐个 `ensure_worker`——端口已在监听且代理一致就复用，
-   否则用绝对路径重启 Chrome。因此改 `boss-workers.json` 增减 worker 后，只需重启
-   `boss_server`，多一个少一个都会被自动对齐，不会因运行态漂移导致抢端口/抢 profile。
-3. 验证：每个 worker 打开 `https://httpbin.org/ip` 校验出口 IP，结果写入日志
-   （`logs/boss/reconciler.log`）与 `/health` 的 `worker_report`，可直观核对出口是否正确；
-   随后页面停在 BOSS 搜索首页。
+启动时会清理临时浏览器与孤立状态，按调试端口和代理绑定复用或重启各节点。`/health` 的 `worker_report` 记录启动时的出口检测结果。当前接单能力以[来源健康快照](job_source_health.md)为准。
 
 因此正常运维只需一条命令：
 
@@ -857,13 +849,7 @@ BOSS_ZHIPIN_WORKER_DEVTOOLS_TIMEOUT_SEC=10
 
 注意：如果换代理后原 Chrome profile 需要重新登录，worker 会进入 `login_required` 或 `cooldown`，不会无限换代理重试。只切换 httpx 代理而不重启 Chrome 是错误做法，因为 Chrome 铸造 `__zp_stoken__` 的出口必须和 API 请求出口一致。
 
-推荐放量顺序：
-
-1. 先配置 2 个 worker + 2 个固定本地代理端口，每个 worker `per_worker_concurrency=1`，跑 1 个关键词、1 个城市、1 页的 `description` 小样本。
-2. 小样本稳定后扩到 5 个 worker，仍保持每 worker 并发 1。
-3. data_server 侧再把 `BOSS_UNIT_GLOBAL_MAX_CONCURRENCY` 从 2 提到 3，观察完整采集窗口。
-4. 若 `worker_status` 无扩散性冷却、`proxy_state` 未集中进入 `cooldown`、`code=37` 和 timeout 未异常升高，再提到 5。
-5. 只有 5×1 稳定至少 48 小时后，才评估单个 worker 并发 2；一旦某 worker 出现 token churn 或风控，立即降回 1。
+每个 Worker 同时最多接受一个采集任务。`per_worker_concurrency` 控制客户端内部会话池，不增加节点可接单数。上游 `BOSS_UNIT_GLOBAL_MAX_CONCURRENCY` 只约束业务租约，实际接单仍需通过 Worker 池的原子抢占。
 
 ### 9.3 区县筛选
 

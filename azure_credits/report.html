@@ -1,0 +1,906 @@
+<!doctype html>
+<html lang="zh-CN" data-type="product">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="page-type" content="product" />
+    <meta name="site-kind" content="software" />
+    <title>Azure 创业赠金监控中心 · X-Pilot</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f3f6f7;
+        color: #172d39;
+        font:
+          14px/1.55 system-ui,
+          'Microsoft YaHei',
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+        --teal: #006c61;
+        --line: #dbe4e6;
+        --mute: #526876;
+      }
+      a {
+        color: var(--teal);
+        text-decoration: none;
+      }
+      button,
+      select {
+        font: inherit;
+        color: inherit;
+        background: none;
+        cursor: pointer;
+        border: 0;
+      }
+      button,
+      a {
+        transition:
+          background 0.17s,
+          color 0.17s,
+          transform 0.17s;
+      }
+      button:hover,
+      a:hover {
+        color: #007e72;
+        text-decoration: underline;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      header {
+        background: #102c38;
+        color: white;
+      }
+      .wrap,
+      main {
+        width: min(1300px, 93%);
+        margin: auto;
+      }
+      .wrap,
+      .row,
+      nav,
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+      }
+      .wrap,
+      .row {
+        justify-content: space-between;
+      }
+      .wrap {
+        min-height: 64px;
+      }
+      .brand {
+        font-size: 17px;
+        font-weight: 740;
+        letter-spacing: 0.02em;
+      }
+      .brand span {
+        color: #69d8c8;
+      }
+      nav a,
+      nav button {
+        color: #deedef;
+        font-size: 14px;
+        padding: 6px;
+      }
+      nav a:hover,
+      nav button:hover {
+        color: white;
+      }
+      main {
+        padding: 26px 0 70px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(23px, 2.35vw, 32px);
+        letter-spacing: -0.035em;
+      }
+      h2 {
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+      .mute,
+      small {
+        color: var(--mute);
+        font-size: 13px;
+      }
+      .pill {
+        font-weight: 620;
+        padding: 5px 10px;
+        border-radius: 6px;
+        background: #ecf3f6;
+        font-size: 13px;
+      }
+      .hero {
+        margin-top: 20px;
+        padding: 24px 26px;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        animation: enter 0.36s both;
+      }
+      .numbers {
+        display: grid;
+        grid-template-columns: 1.5fr repeat(3, 1fr);
+        gap: 24px;
+        margin: 20px 0;
+      }
+      .num {
+        font-size: clamp(24px, 2.15vw, 32px);
+        letter-spacing: -0.035em;
+        font-weight: 690;
+        display: block;
+        line-height: 1.4;
+        margin: 4px 0;
+      }
+      .num i {
+        font-style: normal;
+        font-size: 16px;
+        color: var(--mute);
+        font-weight: 450;
+      }
+      .numbers > div + div {
+        padding-left: 24px;
+        border-left: 1px solid var(--line);
+      }
+      progress {
+        width: 100%;
+        accent-color: var(--teal);
+        height: 12px;
+        display: block;
+        margin-bottom: 5px;
+      }
+      .ok {
+        background: #d9f2e9;
+        color: #075b49;
+      }
+      .red {
+        background: #ffe1db;
+        color: #9c2919;
+      }
+      .orange,
+      .yellow {
+        background: #fff0cf;
+        color: #845100;
+      }
+      .none {
+        background: #edf1f4;
+        color: #536875;
+      }
+      .warning {
+        margin-top: 12px;
+        padding: 13px 17px;
+        border-radius: 9px;
+        border: 1px solid #0000000c;
+      }
+      .warning a {
+        font-weight: 650;
+        text-decoration: underline;
+      }
+      section {
+        border: 1px solid var(--line);
+        background: white;
+        border-radius: 12px;
+        margin-top: 18px;
+        padding: 21px;
+        min-width: 0;
+      }
+      .scroll {
+        overflow: auto;
+        margin-top: 15px;
+        scrollbar-width: thin;
+      }
+      table {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 3px;
+        white-space: nowrap;
+        text-align: right;
+        font-size: 13px;
+      }
+      td,
+      th {
+        padding: 6px 8px;
+        border-bottom: 1px solid #e7edef;
+      }
+      th {
+        font-weight: 600;
+        color: var(--mute);
+      }
+      td:first-child,
+      th:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        text-align: left;
+        background: white;
+      }
+      .matrix td,
+      .matrix th {
+        text-align: center;
+        border: 0;
+        padding: 0;
+      }
+      .matrix td button,
+      .matrix th button {
+        font: inherit;
+        padding: 7px 6px;
+        min-width: 55px;
+        border-radius: 5px;
+        width: 100%;
+        white-space: nowrap;
+      }
+      .matrix td:first-child button,
+      .matrix th:first-child {
+        text-align: left;
+        font-weight: 600;
+      }
+      .matrix td:first-child {
+        box-shadow: 2px 0 white;
+      }
+      .controls {
+        gap: 4px;
+        background: #eef2f4;
+        padding: 3px;
+        border-radius: 7px;
+      }
+      .controls button {
+        padding: 4px 11px;
+        border-radius: 5px;
+        font-size: 13px;
+      }
+      .controls .active {
+        background: white;
+        box-shadow: 0 1px 4px #1232;
+        color: var(--teal);
+        font-weight: 650;
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-top: 12px;
+      }
+      .legend i {
+        width: 11px;
+        height: 11px;
+        border-radius: 3px;
+        display: inline-block;
+        margin-right: 5px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1.4fr 1fr;
+        gap: 18px;
+      }
+      .grid section {
+        margin-top: 18px;
+      }
+      .chart {
+        height: 165px;
+        display: flex;
+        gap: 2px;
+        align-items: end;
+        margin: 18px 0 7px;
+        border-bottom: 1px solid var(--line);
+        background: linear-gradient(#eaf0f2 1px, transparent 1px) 0 0/100% 33.33%;
+      }
+      .chart button {
+        min-width: 0;
+        flex: 1;
+        height: 100%;
+        display: flex;
+        align-items: end;
+        padding: 0;
+      }
+      .chart i {
+        display: block;
+        width: 100%;
+        background: #178477;
+        border-radius: 3px 3px 0 0;
+      }
+      .chart button:hover i {
+        background: #123849;
+      }
+      .chart .hot {
+        background: #dd7141;
+      }
+      .chart .late {
+        background: #a6b5bd;
+      }
+      .rank {
+        display: grid;
+        grid-template-columns: minmax(130px, 1fr) minmax(30px, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        text-align: left;
+        margin: 5px 0;
+        padding: 3px 0;
+        font-size: 13px;
+      }
+      .rank i {
+        height: 8px;
+        background: #14877a;
+        border-radius: 2px;
+      }
+      .rank strong {
+        text-align: right;
+      }
+      .cal {
+        display: grid;
+        grid-template-columns: repeat(10, 1fr);
+        gap: 5px;
+        margin-top: 16px;
+      }
+      .cal button {
+        font-size: 12px;
+        padding: 8px 0;
+        border-radius: 5px;
+      }
+      details {
+        margin-top: 10px;
+      }
+      summary {
+        cursor: pointer;
+        color: var(--teal);
+      }
+      .notice {
+        margin-top: 8px;
+        padding: 10px 14px;
+        border-radius: 7px;
+        overflow-wrap: anywhere;
+      }
+      .notice span {
+        font-size: 12px;
+      }
+      dialog {
+        border: 0;
+        border-radius: 16px;
+        color: inherit;
+        width: min(620px, 94vw);
+        padding: 24px;
+        max-height: 88dvh;
+        overflow: auto;
+        box-shadow: 0 18px 70px #102c3840;
+      }
+      dialog::backdrop {
+        background: #0b223a73;
+      }
+      dialog h3 {
+        margin: 18px 0 8px;
+      }
+      dialog .row {
+        gap: 6px;
+        overflow-wrap: anywhere;
+      }
+      dialog span {
+        max-width: 82%;
+      }
+      dialog button {
+        color: var(--teal);
+        padding: 5px 0;
+      }
+      dialog .line {
+        border-bottom: 1px solid var(--line);
+        padding: 6px 0;
+      }
+      footer {
+        padding: 18px 0;
+      }
+      select {
+        border: 1px solid var(--line);
+        padding: 5px;
+        border-radius: 6px;
+        background: white;
+      }
+      @keyframes enter {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+      @media (max-width: 920px) {
+        .numbers {
+          grid-template-columns: 1fr 1fr;
+        }
+        .numbers > div:nth-child(3) {
+          border: 0;
+          padding: 0;
+        }
+        .grid {
+          grid-template-columns: 1fr;
+          gap: 0;
+        }
+      }
+      @media (max-width: 600px) {
+        .wrap {
+          padding: 10px 0;
+        }
+        .wrap,
+        nav,
+        .row {
+          gap: 7px;
+        }
+        .brand {
+          font-size: 14px;
+        }
+        nav a,
+        nav button {
+          font-size: 12px;
+          padding: 4px;
+        }
+        main {
+          padding-top: 18px;
+        }
+        .hero,
+        section {
+          padding: 14px;
+        }
+        .numbers {
+          gap: 17px 8px;
+        }
+        .numbers > div + div {
+          padding-left: 10px;
+        }
+        .num {
+          font-size: 21px;
+        }
+        .mute,
+        small {
+          font-size: 12px;
+        }
+        .cal {
+          grid-template-columns: repeat(6, 1fr);
+        }
+        .matrix td:first-child button {
+          white-space: normal;
+          width: 108px;
+          line-height: 1.2;
+          font-size: 12px;
+        }
+        .legend {
+          gap: 6px 10px;
+        }
+        .chart {
+          gap: 1px;
+        }
+        .rank {
+          grid-template-columns: 120px 1fr auto;
+        }
+        h2 {
+          font-size: 16px;
+        }
+        .hero h2 {
+          font-size: 15px;
+          max-width: 100%;
+          text-wrap: balance;
+        }
+        td:first-child {
+          max-width: 115px;
+          white-space: normal;
+        }
+        .hero .row {
+          align-items: start;
+        }
+        dialog {
+          padding: 17px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand">X-PILOT <span> / </span> AZURE</div>
+        <nav>
+          <a href="/api/usage/credits">最新报告</a><a href="/api/usage/credits/history">历史快照</a>
+          <form action="/api/usage/credits/logout" method="post"><button>退出</button></form>
+        </nav>
+      </div>
+    </header>
+    <main id="main"></main>
+    <dialog id="detail">
+      <div class="row">
+        <h2 id="detailTitle"></h2>
+        <button id="close">关闭 ×</button>
+      </div>
+      <div id="body"></div>
+    </dialog>
+    <script nonce="__NONCE__">
+      const D = __DATA__;
+      const $ = (id) => document.getElementById(id),
+        e = (s) => String(s ?? '—').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';'),
+        money = (n) =>
+          n == null
+            ? '—'
+            : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+        time = (t) =>
+          t ? new Date(t).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '—';
+      const cal = D.calendar,
+        dates = Object.keys(cal).sort(),
+        last = D.last,
+        current = D.today,
+        active = D.log.filter((x) => !x.end),
+        archive = D.view.startsWith('report/');
+      const names = {
+        'Azure Database for MySQL': 'MySQL',
+        'Azure Database for PostgreSQL': 'PostgreSQL',
+        'Azure Cognitive Search': 'Azure AI Search',
+        'Azure App Service': 'App Service',
+        'Azure Cosmos DB': 'Cosmos DB',
+      };
+      const label = (k) => e(names[k] || k),
+        keys = [
+          ...new Set([
+            ...D.core.slice(0, -1),
+            'Foundry Models',
+            'Foundry Tools',
+            ...Object.values(D.days).flatMap(Object.keys),
+          ]),
+        ];
+      const band = (k, x) =>
+        cal[k].pending || x == null ? 'none' : x > 1 ? (x < 1.2 ? 'yellow' : 'ok') : 'red';
+      const fixed = (x) => (x == null ? '—' : x > 0 && x < 0.01 ? '<0.01' : x.toFixed(2));
+      const status = (k) => (cal[k].pending ? '待核' : cal[k].count >= 10 ? '金额达标' : '不足 10 项');
+      const legend = (c, t) => '<span><i class="' + c + '"></i>' + t + '</span>';
+      const alerts = (arr) =>
+        arr
+          .map(
+            (x) =>
+              '<div class="notice ' +
+              e(x.level) +
+              '"><b>' +
+              e(x.title) +
+              '</b> · ' +
+              e(x.action) +
+              '<br><span>' +
+              time(x.start) +
+              ' → ' +
+              (x.end ? time(x.end) : '持续中') +
+              ' · ' +
+              Math.max(
+                0,
+                Math.floor((Date.parse(x.end || D.timestamp) - Date.parse(x.start)) / 3600000),
+              ) +
+              ' 小时</span></div>',
+          )
+          .join('');
+      const link = (k) =>
+        '<a href="/api/usage/credits/report/' +
+        e(k) +
+        '">' +
+        e(k) +
+        ' · ' +
+        (D.history.includes(k) ? '报告快照' : '回填账单') +
+        ' →</a>';
+      const activityKeys = Object.keys(D.activity).sort().reverse();
+      let selected = activityKeys.includes(last) ? last : activityKeys[0],
+        range = 14;
+      const target = D.target || '待核算',
+        remaining = Math.max(0, 60 - D.streak),
+        nIdle = active.filter((a) => /^(idle|unknown):/.test(a.key)).length;
+      $('main').innerHTML =
+        D.view === 'history'
+          ? '<h1>报告快照</h1><p class="mute">按 UTC 日期保存最后一次成功快照。此前日期仅有回填账单，不推算历史余额。</p>' +
+            '<section>' +
+            dates
+              .slice()
+              .reverse()
+              .map(
+                (k) =>
+                  '<div class="row line" style="padding:10px 0;border-bottom:1px solid #e7edef">' +
+                  link(k) +
+                  '<span>' +
+                  money(cal[k].total) +
+                  ' · ' +
+                  status(k) +
+                  '</span></div>',
+              )
+              .join('') +
+            '</section>'
+          : `<div class="row"><h1>Azure 创业赠金监控中心</h1><span class="mute">${D.backfill ? '最新报告 · 含回填账单 · ' : archive ? '历史快照 · ' : ''}采集于 ${time(D.timestamp)} 北京时间</span></div>
+${!archive && (D.stale || D.status.error) ? '<div class="warning red">数据已过期或最近采集失败，当前显示上次成功报告。最近尝试 ' + time(D.status.attempt) + '</div>' : ''}
+<div class="hero" data-enter><div class="row"><h2>${last || '暂无完整日期'} · ${D.count >= 10 ? '消费门槛已满足' : '消费门槛未满足'}${nIdle ? '，业务使用待核实' : ''}</h2><span class="pill">微软官方计时未确认</span></div>
+<div class="numbers">
+<div><small>同组服务连续消费</small><strong class="num">${D.streak} <i>/ 60 天 · ${Math.min(100, (D.streak / 60) * 100).toFixed(1)}%</i></strong><progress max="60" value="${D.streak}"></progress><small>最早完成 ${target}</small></div>
+<div><small>保守口径 · 日费 &gt; $1</small><strong class="num">${D.count} <i>/ 10 项</i></strong><small>原始账单口径 ${D.raw} 项</small></div>
+<div><small>${Number(current.slice(5, 7))} 月累计费用</small><strong class="num">${money(D.month)}</strong><small>月门槛 $3,000</small></div>
+<div><small>预计剩余赠金</small><strong class="num">${money(D.balance)}</strong><small>近 7 日均值可用 ${D.runway ?? '—'} 天</small></div>
+</div><div class="row mute"><span>账单按 UTC 自然日计算 · ${current} 已入账 ${money(cal[current]?.total)}，待补录</span><span>${archive ? '快照不随补录更新' : '下次核查 ' + D.next + ' 北京时间'}</span></div></div>
+<div class="warning ${active.some((x) => x.level === 'red') ? 'red' : active.length ? 'orange' : 'ok'}"><div class="row"><b>${nIdle} 项服务缺少充分的业务活动证据 · ${active.length} 条预警</b><a href="#risks">查看原因与处理建议 ↓</a></div>${active
+              .filter((x) => x.level === 'red')
+              .map((x) => e(x.title))
+              .join(' · ')}</div>
+<section><div class="row"><h2>每日服务费用 <small>USD</small></h2><div class="controls" id="ranges">${[14, 30, 60].map((n) => '<button data-range="' + n + '">' + n + ' 天</button>').join('')}</div></div>
+<div class="legend mute">${legend('ok', '≥ $1.20') + legend('yellow', '> $1 且 < $1.20') + legend('red', '≤ $1') + legend('none', '待核 / 无记录')}<span>点击日期、服务或金额查看明细</span></div>
+<div class="scroll" id="heat"></div><p class="mute">按未舍入金额判断。保守口径合并 Foundry 并按独立服务白名单去重。没有账单行的服务不计入。</p></section>
+<div class="grid"><section><h2>每日总费用</h2><div id="daily"></div><p class="mute">${[7, 14, 30].map((n) => n + ' 日均值 ' + money(D.averages[n])).join('　')}</p></section>
+<section><h2>服务费用排名与占比</h2><div id="ranking"></div></section></div>
+<div class="grid"><section><h2>近 60 天消费达标日历</h2><p class="mute">绿色为当日满 10 项，红色为不足，灰色为待核。点击查看缺少的服务。</p><div id="cal" class="cal"></div></section>
+<section><h2>赠金余额与预计耗尽日期</h2><div id="balance"></div><p class="mute">预计耗尽 ${D.expires ?? '—'} · 距消费目标还需 ${remaining} 天<br>仅展示实际采集过的余额，按最近 7 个完整日均值估算。</p></section></div>
+<section><div class="row"><h2>实际业务使用证据</h2><select id="pick" aria-label="活动日期">${activityKeys.map((k) => '<option ' + (k === selected ? 'selected' : '') + '>' + k + '</option>').join('')}</select></div><div id="activity" class="scroll"></div><p class="mute">仅凭平台连接、内部维护或失败请求无法认定业务使用。指标缺失与零值分开显示。资源清单为采集时快照。</p></section>
+<section id="risks"><h2>风险与恢复记录</h2>${alerts(active) || '无未解决预警'}<details><summary>已恢复记录</summary>${alerts(D.log.filter((x) => x.end).reverse()) || '暂无'}</details></section>
+<footer class="mute">本页为内部估算。按 UTC 日期回查账单，今日及尚未充分出账的低值日期暂不判定。<a href="https://learn.microsoft.com/en-us/startups/investor-network-benefits/get-more-benefits" rel="noreferrer">微软官方规则 ↗</a></footer>`;
+      function service(k, n) {
+        const name = n.startsWith('Foundry') ? 'Foundry' : n;
+        return D.metrics[k]?.[name] || {};
+      }
+      function line(a, b) {
+        return '<div class="row line"><span>' + e(a) + '</span><b>' + e(b) + '</b></div>';
+      }
+      function detail(k, n) {
+        const c = cal[k],
+          costs = D.days[k] || {},
+          metrics = n ? service(k, n) : {};
+        $('detailTitle').textContent =
+          k + ' · ' + (D.backfill === k ? '回填账单 · ' : '') + (n ? names[n] || n : status(k));
+        let s =
+          line('全订阅当日费用', money(c.total)) +
+          line('超过 $1 的服务（保守 / 原始）', c.count + ' / ' + c.raw);
+        if (c.missing.length)
+          s += '<p class="mute">未过线或无记录 · ' + c.missing.map(label).join('、') + '</p>';
+        if (n) {
+          const ids = n === 'Foundry' ? ['Foundry Models', 'Foundry Tools'] : [n];
+          s +=
+            '<h3>计费资源</h3>' +
+            ids
+              .map(
+                (id) =>
+                  line(id, costs[id] == null ? '无记录' : '$' + costs[id]) +
+                  Object.entries(D.resources[k]?.[id] || {})
+                    .map(([r, x]) => line(r, money(x)))
+                    .join(''),
+              )
+              .join('');
+          s +=
+            '<h3>活动指标' +
+            (n.startsWith('Foundry') ? ' · 全部 Foundry 账户' : '') +
+            '</h3>' +
+            (Object.entries(metrics)
+              .map(([m, v]) => line(m, v.toLocaleString('zh-CN')))
+              .join('') || '未采集到该指标');
+          let inv = D.inventories[k] || D.inventory;
+          let slot =
+            n === D.core[4] ? 'pg' : n === D.core[5] ? 'mysql' : n === D.core[6] ? 'containers' : '';
+          if (slot)
+            s +=
+              line(
+                '资源清单（' + (D.inventories[k] ? k : current) + '）',
+                inv[slot]?.join('、') ?? '未知',
+              ) + (inv[slot]?.length === 0 ? '暂无业务容器' : '');
+        } else
+          s += Object.entries(costs)
+            .sort((a, b) => b[1] - a[1])
+            .map(
+              ([id, x]) =>
+                '<button class="row line" style="width:100%" data-day="' +
+                k +
+                '" data-key="' +
+                e(id) +
+                '">' +
+                label(id) +
+                '<b>' +
+                money(x) +
+                '</b></button>',
+            )
+            .join('');
+        $('body').innerHTML = s;
+        if (!$('detail').open) $('detail').showModal();
+      }
+      function plot(id, rows, asBalance = false) {
+        if (!rows.length) {
+          $(id).textContent = '暂无可用数据';
+          return;
+        }
+        if (asBalance && rows.length === 1) {
+          $(id).innerHTML =
+            '<p style="margin:24px 0 14px">' +
+            rows[0][0] +
+            ' · 首次余额记录<strong class="num">' +
+            money(rows[0][1]) +
+            '</strong>下次跨日采集后显示余额趋势。</p>';
+          return;
+        }
+        const peak = Math.max(...rows.map((r) => r[1]), 0.01);
+        $(id).innerHTML =
+          '<div class="row mute" style="margin-top:10px"><span>' +
+          rows[0][0] +
+          ' — ' +
+          rows.at(-1)[0] +
+          '</span><b id="' +
+          id +
+          'Value">最高 ' +
+          money(peak) +
+          '</b></div><div class="chart">' +
+          rows
+            .map(
+              ([k, x]) =>
+                '<button data-day="' +
+                k +
+                '" aria-label="' +
+                k +
+                ' ' +
+                money(x) +
+                '" title="' +
+                k +
+                ' ' +
+                money(x) +
+                '"><i class="' +
+                (!asBalance && cal[k]?.pending ? 'late' : !asBalance && x > 300 ? 'hot' : '') +
+                '" style="height:' +
+                Math.max(1, (x / peak) * 100) +
+                '%"></i></button>',
+            )
+            .join('') +
+          '</div>';
+        $(id)
+          .querySelectorAll('button')
+          .forEach((b) => (b.onfocus = b.onmouseenter = () => ($(id + 'Value').textContent = b.title)));
+      }
+      function draw() {
+        const ds = dates.slice(-range);
+        const timeline = ds.slice().reverse();
+        document
+          .querySelectorAll('[data-range]')
+          .forEach((b) => b.classList.toggle('active', +b.dataset.range === range));
+        $('heat').innerHTML =
+          '<table class="matrix"><thead><tr><th>服务 / UTC</th>' +
+          timeline
+            .map((k) => '<th><button data-day="' + k + '">' + k.slice(5) + '</button></th>')
+            .join('') +
+          '<th>连续天数</th></tr></thead><tbody>' +
+          keys
+            .map((n) => {
+              let run = 0;
+              for (const k of dates.filter((x) => x <= last).reverse()) {
+                if (!(D.days[k]?.[n] > 1)) break;
+                run++;
+              }
+              return (
+                '<tr><td><button data-key="' +
+                e(n) +
+                '">' +
+                label(n) +
+                '</button></td>' +
+                timeline
+                  .map((k) => {
+                    let v = D.days[k]?.[n];
+                    return (
+                      '<td><button class="' +
+                      band(k, v) +
+                      '" data-key="' +
+                      e(n) +
+                      '" data-day="' +
+                      k +
+                      '">' +
+                      fixed(v) +
+                      '</button></td>'
+                    );
+                  })
+                  .join('') +
+                '<td>' +
+                run +
+                '</td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table>';
+        $('heat').scrollLeft = 0;
+        plot(
+          'daily',
+          ds.map((k) => [k, cal[k].total]),
+        );
+        const totals = keys
+          .map((n) => [n, ds.reduce((s, k) => s + (D.days[k]?.[n] || 0), 0)])
+          .filter((r) => r[1] > 0)
+          .sort((a, b) => b[1] - a[1]);
+        const sum = totals.reduce((s, r) => s + r[1], 0);
+        $('ranking').innerHTML =
+          totals
+            .map(
+              ([n, v], i) =>
+                (i === 5 ? '<details><summary>其余服务</summary>' : '') +
+                '<button class="rank" data-key="' +
+                e(n) +
+                '"><span>' +
+                label(n) +
+                '</span><i style="width:' +
+                Math.max(1, (100 * v) / totals[0][1]) +
+                '%"></i><strong>' +
+                money(v) +
+                ' · ' +
+                ((v / sum) * 100).toFixed(1) +
+                '%</strong></button>',
+            )
+            .join('') + (totals.length > 5 ? '</details>' : '');
+      }
+      function activity() {
+        $('activity').innerHTML =
+          '<table><thead><tr><th>服务</th><th>证据判断</th><th>主要监控值（点击服务看全部）</th></tr></thead><tbody>' +
+          D.core
+            .map((n) => {
+              let mark = D.activity[selected]?.[n] || '数据不足';
+              return (
+                '<tr><td><button data-day="' +
+                selected +
+                '" data-key="' +
+                e(n) +
+                '">' +
+                label(n) +
+                ' ↗</button></td><td><span class="pill ' +
+                (mark === '存在业务活动' ? 'ok' : mark === '数据不足' ? 'none' : 'yellow') +
+                '">' +
+                e(mark) +
+                '</span></td><td>' +
+                Object.entries(service(selected, n))
+                  .slice(0, 3)
+                  .map(([k, v]) => e(k) + ' ' + v.toLocaleString('zh-CN'))
+                  .join(' · ') +
+                '</td></tr>'
+              );
+            })
+            .join('') +
+          '</tbody></table>';
+      }
+      if (D.view !== 'history') {
+        draw();
+        activity();
+        $('pick').onchange = (ev) => {
+          selected = ev.target.value;
+          activity();
+        };
+        $('cal').innerHTML = dates
+          .slice(-60)
+          .map(
+            (k) =>
+              '<button data-day="' +
+              k +
+              '" class="' +
+              (cal[k].pending ? 'none' : cal[k].count >= 10 ? 'ok' : 'red') +
+              '" title="' +
+              status(k) +
+              '">' +
+              k.slice(5) +
+              '</button>',
+          )
+          .join('');
+        plot(
+          'balance',
+          Object.entries(D.balances || {})
+            .sort()
+            .slice(-60),
+          true,
+        );
+        if (D.backfill) detail(D.backfill);
+        $('close').onclick = () => $('detail').close();
+        document.addEventListener('click', (ev) => {
+          const b = ev.target.closest('button');
+          if (!b) return;
+          let { range: r, day, key } = b.dataset;
+          if (r) {
+            range = +r;
+            draw();
+          } else if (day || key) detail(day || last, key);
+        });
+      }
+    </script>
+  </body>
+</html>
