@@ -62,12 +62,14 @@ def sdk_path():
 
 
 class SDK:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, existing_only: bool = False):
         self.root = root.resolve()
         self.root.mkdir(exist_ok=True, parents=True)
         self.binding = self.root / "ego-space.json"
         self.exe = sdk_path()
         if not self.binding.exists():
+            if existing_only:
+                raise Halt("未找到专属 Space 绑定")
             with self.binding.open("x", encoding="utf8") as out:
                 json.dump({"name": "script-tools-boss-" + uuid.uuid4().hex[:12]}, out)
         self.meta = json.loads(self.binding.read_text("utf8"))
@@ -82,7 +84,8 @@ class SDK:
         cfg = {"operation": operation, "args": args or {}, "space": space}
         if operation in ("search", "capture"):
             cfg["reply"] = reply.as_posix()
-        body = (Path(__file__).with_name("ego_sdk.js")).read_text("utf8")
+        script = "inspect.js" if operation == "inspect" else "ego_sdk.js"
+        body = Path(__file__).with_name(script).read_text("utf8")
         extractor = Path(__file__).with_name("page.js").read_text("utf8")
         source = (
             "const cfg="
@@ -116,8 +119,23 @@ class SDK:
                 raise Halt(
                     "ego SDK 连接失败，请核对浏览器和 SDK 版本及运行状态", "paused"
                 )
-            reason = "请检查专属 Space 的归属、登录状态和 SDK"
-            raise Halt("ego-browser 未完成调用 " + reason[:320], "paused")
+            # Only report errors defined in ego_sdk.js, never the raw browser output.
+            for marker, reason in (
+                ("space mismatch", "专属 Space 与原绑定不匹配"),
+                (
+                    "Space ownership changed; paused",
+                    "专属 Space 归属已变化或存在同名 Space",
+                ),
+                ("Missing bound Space", "未找到已绑定的专属 Space"),
+                ("not managed", "专属 Space 的 p1 标签缺失或不再受管"),
+                ("Space or page changed", "专属 Space 或 p1 标签已被替换"),
+            ):
+                if any(line.strip() == "Error: " + marker for line in lines):
+                    raise Halt(reason, "paused")
+            raise Halt(
+                "ego-browser 未完成调用，请检查专属 Space 的归属、登录状态和 SDK",
+                "paused",
+            )
         r = records[0]
         if "reply" in cfg:
             try:

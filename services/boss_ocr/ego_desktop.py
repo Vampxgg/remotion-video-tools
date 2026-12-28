@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from .ego_watch import windows
-from .schema import Halt
+from .schema import Halt, WindowSnapshot
 
 
 def placement(handle, desktop):
@@ -71,15 +71,35 @@ def bind_minimized(root: Path):
         json.dump(info, f)
 
 
-def check_window(desktop):
+def check_window(desktop, snapshot: WindowSnapshot | None = None) -> None:
     h = desktop["handle"]
     visible = windows()
     window = visible.get(str(h))
-    if not window or window["active"]:
-        raise Halt("采集窗口已关闭或进入前台", "paused")
+    if snapshot is not None:
+        snapshot.update(
+            window_count=len(visible),
+            window_handle=h,
+            window_active=window["active"] if window else None,
+            window_minimized=window["minimized"] if window else None,
+            desktop_status="unchecked",
+        )
+    if not window:
+        raise Halt(
+            "未检测到绑定的 ego 采集窗口，请检查窗口是否已关闭或被替换", "paused"
+        )
+    if window["active"]:
+        raise Halt("绑定的 ego 采集窗口位于前台", "paused")
     where = placement(h, desktop["desktop"])
+    if snapshot is not None:
+        snapshot["desktop_status"] = where
+    if where == "moved":
+        raise Halt("采集窗口已移动到其他桌面或被跨桌面固定", "paused")
     if desktop.get("mode") == "minimized":
-        if where == "moved" or len(visible) != 1 or not window["minimized"]:
-            raise Halt("最小化窗口状态变化", "paused")
+        if len(visible) != 1:
+            raise Halt(
+                f"检测到 {len(visible)} 个 ego 窗口，最小化模式仅允许一个", "paused"
+            )
+        if not window["minimized"]:
+            raise Halt("绑定的 ego 采集窗口未最小化", "paused")
     elif where != "background":
-        raise Halt("请核对窗口与独立桌面状态", "paused")
+        raise Halt("当前正在查看采集专用桌面，请切回工作桌面", "paused")

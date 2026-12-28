@@ -16,6 +16,9 @@ def query(word, code, filters):
         "word": word,
         "url": "https://www.zhipin.com/web/geek/jobs?" + urlencode(params),
         "filters": {LABELS[k]: len(v.split(",")) for k, v in filters.items()},
+        "industry_codes": filters["industry"].split(",")
+        if filters.get("industry")
+        else [],
     }
 
 

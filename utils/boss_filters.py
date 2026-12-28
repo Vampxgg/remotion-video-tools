@@ -136,6 +136,12 @@ def _load() -> Dict[str, Dict[str, Any]]:
     return _SEED
 
 
+def industry_label(code: str) -> str:
+    """Canonical UI label for a single industry code, without expanding aliases."""
+    options = _load().get("industry", {}).get("options", {})
+    return next((label for label, value in options.items() if value == code), code)
+
+
 def field_name(dim: str) -> Optional[str]:
     """维度名 -> BOSS query 参数名；未知维度返回 None。"""
     info = _load().get(dim)

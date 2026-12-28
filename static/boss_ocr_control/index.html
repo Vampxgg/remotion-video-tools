@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BOSS OCR · 本地管理台</title>
+<link rel="stylesheet" href="/style.css"><link rel="icon" href="data:,">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 12V5h7M21 5h7v7M28 20v7h-7M11 27H4v-7M7 16h18"/><path d="M12 11h8m-8 10h8"/></svg>BOSS OCR</div>
+  <span class="subtitle">本地管理台</span>
+  <span class="local mono">127.0.0.1:2937</span>
+  <a href="#history">操作记录 ↓</a>
+</div></header>
+<main class="wrap">
+ <div class="row title">
+   <h1>采集节点</h1><div class="row"><span id="stamp">正在连接</span><button id="refresh"><span aria-hidden="true">↻</span> 刷新状态</button></div>
+ </div>
+ <section class="summary">
+   <div class="identity"><div class="row"><h2 class="mono">boss-ocr-1</h2><span class="pill" id="state">读取中</span></div>
+     <p id="reason">正在读取本机状态…</p>
+     <small id="diagnostic"></small>
+   </div>
+   <div class="metrics">
+     <div>可接单节点<strong id="capacity">—</strong></div>
+     <div>执行中<strong id="tasks">—</strong></div>
+     <div>详情间隔<strong id="interval">—</strong></div>
+   </div>
+ </section>
+ <div id="notice" role="status" hidden></div>
+ <div class="columns">
+  <section class="session">
+   <div class="row"><h2>浏览器与登录</h2><button data-act="inspect" id="inspect">检查绑定</button></div>
+   <div class="binding">
+    <div class="row"><strong id="space">—</strong><span class="pill" id="match">待检查</span></div>
+    <div class="mono" id="name"></div>
+    <p id="inspection">请检查原始 p1 标签的绑定。</p>
+   </div>
+   <dl>
+    <dt>ego 窗口</dt><dd id="windows">—</dd>
+    <dt>绑定模式</dt><dd id="mode">—</dd>
+    <dt>登录交接</dt><dd id="login">—</dd>
+    <dt>Worker 验证</dt><dd id="verification">—</dd>
+   </dl>
+   <div class="step"><h3>下一步</h3><p id="next"></p>
+    <div class="buttons">
+      <button data-act="launch">打开 ego</button>
+      <button data-act="open">创建专属采集页</button>
+      <button data-act="rebuild" class="primary">重建采集环境</button>
+      <button data-act="login">交给我登录</button>
+      <button data-act="review">人工核查旧暂停</button>
+      <button data-act="finish" class="primary">我已登录，绑定并验证</button>
+    </div>
+    <small id="warning">验证通过后，若上游允许，可能立即收到任务。</small>
+   </div>
+  </section>
+  <div class="right">
+   <section>
+    <div class="row"><h2>OCR 服务</h2><span id="online" class="pill">—</span></div>
+    <dl>
+     <dt>本机地址</dt><dd class="mono">127.0.0.1:2936</dd>
+     <dt>进程归属</dt><dd id="owner">—</dd>
+     <dt>当前操作</dt><dd id="busy">—</dd>
+    </dl>
+    <div class="buttons">
+     <button data-act="start">启动服务</button>
+     <button data-act="stop">停止服务</button>
+     <button data-act="restart">重启服务</button>
+     <button data-act="verify">验证 Worker</button>
+    </div>
+    <p id="serviceNote"></p>
+   </section>
+   <section class="dispatch">
+    <h2>派单与并发</h2>
+    <div class="path"><b>data_server</b><span>→</span><b>2906</b><span>→</span><b>2936</b></div>
+    <p>本机仅有一个采集节点，最多同时处理 1 单。业务阻塞、额度与实际派单请在 data_server 查看。</p>
+   </section>
+  </div>
+ </div>
+ <section id="history">
+  <div class="row"><h2>操作记录</h2><label><input type="checkbox" id="errors"> 只看异常</label></div>
+  <div id="events"></div>
+ </section>
+ <footer>script_tools　/　BOSS OCR v2 <span>本机时间 · 每 5 秒刷新状态</span></footer>
+</main>
+<dialog id="dialog">
+ <h2 id="confirmTitle"></h2><p id="confirmText"></p>
+ <label id="windowChoice" hidden>专用窗口句柄 <select id="hwnd"></select></label>
+ <div class="buttons"><button id="cancel">取消</button><button id="accept" class="primary">确认</button></div>
+</dialog>
+</body></html>

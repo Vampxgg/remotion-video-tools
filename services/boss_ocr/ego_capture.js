@@ -73,13 +73,13 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         if(state!=='ok')return {status:state};
     }
     const actual=new URL(await page.url());
-    if(actual.origin!==origin||actual.pathname!==dest.pathname)return {status:'scope'};
+    if(actual.origin!==origin||actual.pathname!==dest.pathname)return {status:'scope',reason:'path'};
     for(const key of ["city","query","degree","experience","industry","salary","multiBusinessDistrict","scale","stage","jobType","page"]){
-        if(actual.searchParams.has(key)&&!dest.searchParams.has(key))return {status:'scope'};
+        if(actual.searchParams.has(key)&&!dest.searchParams.has(key))return {status:'scope',reason:'extra_parameter',field:key};
     }
     for(const [key,val] of dest.searchParams){
         if(key==='page'&&val==='1'&&!actual.searchParams.has('page')) continue;
-        if(actual.searchParams.getAll(key).length!==1||actual.searchParams.get(key)!==val)return {status:'scope'};
+        if(actual.searchParams.getAll(key).length!==1||actual.searchParams.get(key)!==val)return {status:'scope',reason:'parameter',field:key};
     }
     let scope,matched=false;
     for(let i=0;i<16;i++){
@@ -91,14 +91,16 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         const top=(document.querySelector('.filter-condition')||document.body).innerText.split('职位描述')[0].slice(0,1500);
         const cities=[...document.querySelectorAll('.city-label.active,.cur-city-label')].filter(visible).map(e=>e.innerText.trim());
         const fields=[...top.matchAll(/(学历要求|工作经验|公司行业|薪资待遇|工作区域|公司规模|融资阶段|求职类型)\s*[（(](\d+)[)）]/g)];
-        return {city:(cities.length?cities:top.split(/\s+/)).some(s=>s===city||s===city+'市'),word:edits.some(e=>e.value===word),
+        const options=document.querySelectorAll('.filter-condition .select-list a[ka^="sel-industry-"]');
+        const industries=options.length?[...options].filter(e=>e.classList.contains('active')).map(e=>e.textContent.trim().slice(0,48)).slice(0,4):null;
+        return {city:(cities.length?cities:top.split(/\s+/)).some(s=>s===city||s===city+'市'),word:edits.some(e=>e.value===word),industries,
             filters:Object.fromEntries(fields.map(m=>[m[1],Number(m[2])]))};
     },args);
     const keys=new Set([...Object.keys(scope.filters),...Object.keys(args.filters)]);
     if(scope.city&&scope.word&&[...keys].every(k=>scope.filters[k]===args.filters[k])){matched=true; break}
     await changed(page,170);
     }
-    if(!matched)return {status:'scope',scope};
+    if(!matched)return {status:'scope',reason:'rendered_filters',scope};
     if(args.checkOnly){
         if(args.job){
             const row=await page.evaluate(extract,{mode:'preview'});

@@ -10,7 +10,7 @@ from services.boss_ocr.client import Budget
 from services.boss_ocr.mapping import query
 from services.boss_ocr.recognize import evidence, merge_segments
 from services.boss_ocr.schema import Halt
-from services.boss_ocr.session import Session
+from services.boss_ocr.session import Session, check_page_result
 
 ROOT = Path(__file__).resolve().parents[1] / "services/boss_ocr"
 HTML = """<base href="https://www.zhipin.com/">
@@ -42,6 +42,12 @@ def test_segment_integrity_and_id(tmp_path):
         merge_segments(base, parts[:1])
     image.crop((0, 100, 100, 274)).save(f"{base}-1.png")
     with pytest.raises(Halt, match="重叠"):
+        merge_segments(base, parts)
+    Image.new("RGB", (100, 190), "white").save(f"{base}-0.png")
+    with pytest.raises(Halt, match="像素异常.*0.00"):
+        merge_segments(base, parts)
+    Image.new("RGB", (101, 190), "white").save(f"{base}-0.png")
+    with pytest.raises(Halt, match="尺寸异常.*101"):
         merge_segments(base, parts)
     card = {"url": "https://www.zhipin.com/job_detail/a.html"}
     with pytest.raises(Halt, match="ID"):
@@ -94,6 +100,22 @@ def test_rendered_preview_and_real_ocr(tmp_path):
             assert not issues and row["salary"] == "15-25K·13薪"
             assert row["jd"].endswith("现场调试。")
             assert call("search", {**args, "city": "广州"}, budget)["status"] == "scope"
+            page.evaluate("""() => document.body.insertAdjacentHTML('afterbegin',
+                '<div class="filter-condition"><span class="cur-city-label">深圳</span> 公司行业(3)' +
+                '<div class="select-list" hidden><a class="active" ka="sel-industry-24">餐饮</a>' +
+                '<a class="active" ka="sel-industry-25">食品/饮料/烟酒</a>' +
+                '<a class="active" ka="sel-industry-88">检测/认证/知识产权</a></div></div>')""")
+            for requested in ("100609,101001,101101,101303", "100609,101001,101303"):
+                scoped = query("工业机器人编程", 101280600, {"industry": requested})
+                observed = call("search", scoped, budget)
+                with pytest.raises(Halt, match="农/林/牧/渔") as err:
+                    check_page_result("search", scoped, observed, budget)
+                assert err.value.code == "invalid_industry_filter"
+                assert budget.diagnostic["actual_filters"] == {"公司行业": 3}
+            match = query(
+                "工业机器人编程", 101280600, {"industry": "100609,101001,101101"}
+            )
+            check_page_result("search", match, call("search", match, budget), budget)
             page.evaluate("document.body.prepend('安全验证')")
             assert call("search", args, budget)["status"] == "blocked"
         finally:

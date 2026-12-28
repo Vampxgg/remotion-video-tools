@@ -1,6 +1,7 @@
 """Offline contract tests. No browser, user account or external server is required."""
 
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -54,6 +55,7 @@ class FakeSession:
         self.details = []
         self.reject = set()
         self.reason = None
+        self.pause_detail = None
 
     def verify(self, budget):
         budget.remaining()
@@ -78,8 +80,9 @@ class FakeSession:
     def blocked(self):
         return self.reason
 
-    def pause(self, state):
+    def pause(self, state, diagnostic=None):
         self.reason = state
+        self.pause_detail = diagnostic.model_dump() if diagnostic else None
 
     def close(self):
         pass
@@ -178,6 +181,37 @@ def test_empty_tail_ocr_failure_and_filter_guard():
     assert query("测试+ &", CITY, {"degree": "203,204"})["filters"] == {"学历要求": 2}
 
 
+def test_single_bad_capture_excludes_only_that_candidate():
+    from services.boss_ocr.schema import CaptureRejected
+
+    session = FakeSession(3)
+    original = session.detail
+
+    def detail(args, job, budget):
+        if job["title"] == "工程师 1":
+            raise CaptureRejected("正文截图像素异常")
+        return original(args, job, budget)
+
+    session.detail = detail
+    result = collect(Collector(session, interval=0))
+    assert [job["encrypt_job_id"] for job in result["jobs"]] == ["A_0~", "A_2~"]
+    assert any("正文截图像素异常" in note for note in result["warnings"])
+
+    def all_bad(*_):
+        raise CaptureRejected("正文截图像素异常")
+
+    session.detail = all_bad
+    with pytest.raises(Halt, match="无通过核验"):
+        collect(Collector(session, interval=0))
+
+    def identity_change(*_):
+        raise Halt("ID 不匹配", "paused")
+
+    session.detail = identity_change
+    with pytest.raises(Halt, match="ID 不匹配"):
+        collect(Collector(session, interval=0))
+
+
 def test_no_progress_or_reordered_growth():
     s = FakeSession(15)
 
@@ -200,6 +234,139 @@ def test_no_progress_or_reordered_growth():
         collect(Collector(s), detail=False, size=20)
 
 
+def test_industry_split_keeps_page_cursor_and_detail_budget():
+    from urllib.parse import parse_qs, urlsplit
+
+    session = FakeSession()
+    by_industry = {"100609,101001,101101": [0, 1, 2, 3, 4, 5], "101303": [1, 6]}
+    visited = []
+
+    def search(args, budget):
+        params = parse_qs(urlsplit(args["url"]).query)
+        assert params["degree"] == ["203"]
+        industry = params["industry"][0]
+        assert args["filters"]["公司行业"] == len(industry.split(","))
+        visited.append(industry)
+        ids = by_industry[industry]
+        if visited.count(industry) % 2 == 0 and industry != "101303":
+            ids = list(reversed(ids))
+        return {
+            "cards": [card(i) for i in ids],
+            "more": False,
+            "empty": False,
+        }
+
+    session.search = search
+
+    def detail(args, job, budget):
+        assert args["url"].endswith("page=1")
+        assert parse_qs(urlsplit(args["url"]).query)["industry"] == [visited[-1]]
+        session.details.append(job["url"])
+        return dict(job, jd="岗位职责：食品检验", degree="本科"), False
+
+    session.detail = detail
+    collector = Collector(session, interval=0)
+
+    def run(page):
+        return collector.collect(
+            Budget(10),
+            ["食品检测员"],
+            [CITY],
+            1,
+            4,
+            False,
+            True,
+            page,
+            4,
+            {"industry": "100609,101001,101101,101303,101303", "degree": "203"},
+        )
+
+    first = run(1)
+    assert first["summary"]["has_more"] and first["summary"]["next_page"] == 2
+    assert len(first["jobs"]) == len(session.details) == 4
+    assert set(visited) == set(by_industry)
+    second = run(2)
+    assert not second["summary"]["has_more"]
+    assert len(second["jobs"]) == 3
+    assert len(set(session.details)) == len(session.details) == 7
+    assert {x["encrypt_job_id"] for x in first["jobs"] + second["jobs"]} == {
+        f"A_{i}~" for i in range(7)
+    }
+
+
+def test_rejected_filter_is_scoped_to_one_task(credentials, monkeypatch):
+    from services.boss_ocr.session import check_page_result
+
+    session = FakeSession()
+    client = BossOcrClient(session)
+    client.state = "candidate"
+    original = session.search
+
+    def mismatch(args, budget):
+        check_page_result(
+            "search",
+            args,
+            {
+                "status": "scope",
+                "scope": {
+                    "city": True,
+                    "word": True,
+                    "filters": {"公司行业": 1},
+                    "industries": ["餐饮"],
+                },
+            },
+            budget,
+        )
+
+    session.search = mismatch
+    logs = []
+    monkeypatch.setattr(
+        "services.boss_ocr.client.logger.warning",
+        lambda fmt, s: logs.append(json.loads(s)),
+    )
+    payload = {
+        **PAYLOAD,
+        "query": {"keywords": ["工程师"], "filters": {"industry": "餐饮,农/林/牧/渔"}},
+    }
+    with TestClient(create_app(lambda: client), headers=KEY) as api:
+        failed = api.post(REGION, json=payload)
+        assert failed.status_code == 409
+        result = failed.json()["data"]["source_status"]["boss_zhipin"]
+        assert result["error_code"] == "invalid_industry_filter"
+        assert not result["retryable"] and "农/林/牧/渔" in result["error"]
+        assert api.get("/health").json()["ready"] and session.reason is None
+        assert logs[-1]["failure_stage"] == "search.scope"
+        assert logs[-1]["missing_industries"] == ["农/林/牧/渔"]
+        assert logs[-1]["expected_filters"] == {"公司行业": 2}
+        assert logs[-1]["actual_filters"] == {"公司行业": 1}
+        session.search = original
+        assert api.post(REGION, json=PAYLOAD).status_code == 200
+        assert client.state == "healthy"
+
+
+@pytest.mark.parametrize(
+    ("state", "code"),
+    [
+        ("unknown", "paused"),
+        ("off_site", "paused"),
+        ("scope", "invalid_parameter"),
+        ("unstable", "boss_page_invalid"),
+        ("missing", "boss_page_invalid"),
+    ],
+)
+def test_classification(state, code):
+    from services.boss_ocr.session import check_page_result
+
+    with pytest.raises(Halt) as caught:
+        check_page_result(
+            "search",
+            {},
+            {"status": state, "scope": {"city": False, "word": True, "filters": {}}},
+            Budget(2),
+        )
+    assert caught.value.code == code
+
+
 def test_setup_lock_and_sticky_pause(tmp_path):
     s = Session(tmp_path)
     assert s.blocked() == "paused"
@@ -207,6 +374,90 @@ def test_setup_lock_and_sticky_pause(tmp_path):
         pass
     s.pause("account_restricted")
     assert Session(tmp_path).blocked() == "account_restricted"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows window guard")
+@pytest.mark.asyncio
+async def test_pause_diagnostic_survives_restart(tmp_path, monkeypatch):
+    from services.boss_ocr import client, ego_desktop
+
+    session = Session(tmp_path)
+    for name in ("desktop.json", "ego-space.json"):
+        (tmp_path / name).write_text("{}", encoding="utf8")
+    session.desktop = {"handle": 10, "desktop": "d", "mode": "minimized"}
+    session.sdk = SimpleNamespace(meta={"id": "private", "target": "private"})
+    monkeypatch.setattr(session, "close", lambda: None)
+    monkeypatch.setattr(
+        ego_desktop, "windows", lambda: {"10": {"active": False, "minimized": False}}
+    )
+    monkeypatch.setattr(ego_desktop, "placement", lambda *_: "viewing")
+    events = []
+    monkeypatch.setattr(
+        client.logger, "warning", lambda fmt, *args: events.append(fmt % args)
+    )
+    c = BossOcrClient(session)
+    try:
+        c.begin_verification(manual=True)
+        await asyncio.gather(c.operation, return_exceptions=True)
+        worker = c.health_sample()["workers"][WORKER]
+        detail = worker["pause_detail"]
+        assert detail["operation_id"] == worker["verification"]["operation_id"]
+        assert detail["failure_stage"] == "check.before"
+        assert "未最小化" in detail["message"] and detail["elapsed_ms"] >= 0
+        assert worker["unavailable_reason"] == "paused" and not worker["can_accept"]
+        event = json.loads(events[-1])
+        assert (
+            event["worker_id"] == WORKER
+            and event["operation_id"] == detail["operation_id"]
+        )
+        assert event["window_count"] == 1 and event["window_handle"] == 10
+        assert event["window_minimized"] is False and event["window_active"] is False
+        assert event["desktop_status"] == "viewing" and "private" not in events[-1]
+        assert "window_handle" not in detail
+    finally:
+        await c.shutdown()
+    with TestClient(create_app(lambda: BossOcrClient(Session(tmp_path)))) as api:
+        assert api.get("/health").json()["workers"][WORKER]["pause_detail"] == detail
+        (tmp_path / "PAUSED").unlink()
+        assert not api.get("/health").json()["workers"][WORKER].get("pause_detail")
+
+
+@pytest.mark.asyncio
+async def test_unexpected_scrape_failure_does_not_expose_raw_exception():
+    session = FakeSession()
+
+    def fail(*args):
+        raise RuntimeError("private-cookie-or-page-content")
+
+    session.search = fail
+    c = BossOcrClient(session)
+    c.state = "candidate"
+    try:
+        with pytest.raises(BackendFailure):
+            await c.scrape_many(["a"], [CITY], 1)
+        worker = c.worker_status()[WORKER]
+        assert worker["pause_detail"]["operation_id"]
+        assert "RuntimeError" in worker["pause_detail"]["message"]
+        assert "private-cookie" not in json.dumps(worker)
+    finally:
+        await c.shutdown()
+
+
+def test_pause_diagnostic_for_legacy_stop_and_missing_binding(tmp_path):
+    with TestClient(create_app(lambda: BossOcrClient(Session(tmp_path)))) as api:
+
+        def reason():
+            return api.get("/health").json()["workers"][WORKER]["pause_detail"][
+                "message"
+            ]
+
+        assert "ego-space.json" in reason()
+        (tmp_path / "ego-space.json").touch()
+        assert "desktop.json" in reason()
+        (tmp_path / "PAUSED").write_text("paused", encoding="utf8")
+        assert "未记录" in reason()
+        (tmp_path / "STOP").touch()
+        assert "STOP" in reason()
 
 
 @pytest.mark.asyncio
@@ -409,9 +660,39 @@ def test_gateway_switch_both_directions(credentials, monkeypatch):
                     assert res.json()["data"]["summary"]["mode"] == "ocr"
                 assert api.post(SEARCH, json={"keyword": "a"}).status_code == 401
 
+                def fail_check(budget):
+                    raise Halt("采集窗口位于前台", "paused")
+
+                new.state.client.session.verify = fail_check
+                started = api.post(HEALTH, json={"manual": True, "worker_id": WORKER})
+                op = started.json()["data"]["verification_operations"][WORKER]
+                for _ in range(50):
+                    health = api.get(HEALTH).json()["data"]
+                    worker = health["workers"][WORKER]
+                    if worker["verification"]["state"] == "failed":
+                        break
+                    time.sleep(0.01)
+                assert worker["pause_detail"]["operation_id"] == op["operation_id"]
+                assert worker["pause_detail"]["message"] == "采集窗口位于前台"
+                assert health["capacity"]["dispatchable"] == 0
+
+
+def test_sdk_explains_ownership_loss_without_copying_stderr(tmp_path, monkeypatch):
+    from services.boss_ocr import ego_sdk
+
+    response = SimpleNamespace(
+        stdout=b"",
+        stderr=b"Error: Space ownership changed; paused\nprivate data",
+        returncode=1,
+    )
+    monkeypatch.setattr(ego_sdk, "sdk_path", lambda: tmp_path / "sdk")
+    monkeypatch.setattr(ego_sdk.subprocess, "run", lambda *a, **kw: response)
+    with pytest.raises(Halt, match="归属已变化") as error:
+        ego_sdk.SDK(tmp_path).call("check")
+    assert "private" not in str(error.value)
+
 
 def test_sdk_timeout_cleans_reply_and_pauses(tmp_path, monkeypatch):
-    import json
     import subprocess
     from pathlib import Path
 

@@ -15,7 +15,12 @@ if(!tab || tab.openedBy!=='agent' || !tab.targetId) throw Error('not managed');
 if (cfg.space.id!==undefined && (task.spaceId!==cfg.space.id || tab.targetId!==cfg.space.target))
     throw Error('Space or page changed');
 const emit = x=>console.log('BOSSv1:'+JSON.stringify(x));
-if (op==='open') {
+if (op==='login') {
+    if(!/^https:\/\/(www\.)?zhipin\.com\//.test(await page.url()))
+        throw Error('Space or page changed');
+    await task.handOff();
+    emit({status:'handoff'});
+} else if (op==='open') {
     emit({id:task.spaceId,target:tab.targetId,owner:task.ownership});
 } else if (['home','check','resume'].includes(op)) {
     const boss=url=>/^https:\/\/(www\.)?zhipin\.com\//.test(url);

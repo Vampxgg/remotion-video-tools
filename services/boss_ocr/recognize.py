@@ -10,7 +10,7 @@ from PIL import Image, ImageChops, ImageOps, ImageStat
 
 from .ego_lines import verified_lines
 from .ocr import compact, recognize, reconcile
-from .schema import Halt, key, salary
+from .schema import CaptureRejected, Halt, key, salary
 
 
 def digest(data):
@@ -20,10 +20,10 @@ def digest(data):
 def merge_segments(base, boxes):
     """Only join exact viewport offsets with matching non-blank overlap."""
     if not boxes or len(boxes) > 30:
-        raise Halt("正文截图数量异常")
+        raise CaptureRejected("正文截图数量异常")
     width, total = boxes[0]["width"], boxes[0]["total"]
     if not (1 <= width <= 4096 and 1 <= total <= 30000 and width * total <= 40000000):
-        raise Halt("正文尺寸异常")
+        raise CaptureRejected("正文尺寸异常")
     canvas = Image.new("RGB", (width, total), "white")
     end = 0
     for i, b in enumerate(boxes):
@@ -34,11 +34,18 @@ def merge_segments(base, boxes):
             or top != (end - 64 if i else 0)
             or not end < top + height <= total
         ):
-            raise Halt("正文片段断裂")
+            raise CaptureRejected("正文片段断裂")
         with Image.open(f"{base}-{i}.png") as source:
             im = source.convert("RGB")
-        if im.size != (width, height) or ImageStat.Stat(im.convert("L")).stddev[0] < 3:
-            raise Halt("正文截图尺寸或像素异常")
+        if im.size != (width, height):
+            raise CaptureRejected(
+                f"正文截图尺寸异常，片段 {i + 1} 预期 {width}×{height}，实际 {im.width}×{im.height}"
+            )
+        contrast = ImageStat.Stat(im.convert("L")).stddev[0]
+        if contrast < 3:
+            raise CaptureRejected(
+                f"正文截图像素异常，片段 {i + 1} 灰度标准差 {contrast:.2f}，最低要求 3"
+            )
         if i:
             old = canvas.crop((0, top, width, end)).convert("L")
             new = im.crop((0, 0, width, 64)).convert("L")
@@ -46,11 +53,11 @@ def merge_segments(base, boxes):
                 ImageStat.Stat(old).stddev[0] < 6
                 or ImageStat.Stat(ImageChops.difference(old, new)).mean[0] > 2
             ):
-                raise Halt("正文片段重叠不一致")
+                raise CaptureRejected("正文片段重叠不一致")
         canvas.paste(im, (0, top))
         end = top + height
     if end != total:
-        raise Halt("正文不完整")
+        raise CaptureRejected("正文不完整")
     buf = io.BytesIO()
     canvas.save(buf, format="PNG")
     return buf.getvalue()
@@ -76,7 +83,7 @@ def evidence(card, result, base):
         if len(vals) > 1:
             raise Halt("同岗字段发生变化 " + f, "paused")
     if not row.get("title") or not row.get("jd") or row.get("clipped"):
-        raise Halt("标题或正文缺失")
+        raise CaptureRejected("标题或正文缺失")
     shots = {"jd": merge_segments(base, result["frames"])}
     for k in ("title", "salary"):
         if k in result["headers"]:

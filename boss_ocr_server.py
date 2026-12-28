@@ -1,5 +1,7 @@
 """Run with .venv-ocr/Scripts/python boss_ocr_server.py. One process, one Space."""
 
+import asyncio
+import os
 from contextlib import asynccontextmanager, nullcontext
 
 from fastapi import Depends, FastAPI, Request
@@ -8,7 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from api import boss_zhipin, jobs_region
 from services.boss_backend import local_backend
 from services.boss_ocr.client import BossOcrClient
-from services.boss_ocr.session import exclusive
+from services.boss_ocr.managed import ENV, watch_stop
+from services.boss_ocr.session import ROOT, Session, exclusive
 from utils.responses import validation_exception_handler
 from utils.security import require_api_key
 from utils.settings import settings
@@ -22,14 +25,28 @@ async def bind_client(request: Request):
         local_backend.reset(token)
 
 
-def create_app(client_factory=BossOcrClient):
+def create_app(client_factory=BossOcrClient, *, root=ROOT):
     @asynccontextmanager
     async def lifespan(app):
-        with exclusive() if client_factory is BossOcrClient else nullcontext():
-            app.state.client = client_factory()
+        with exclusive(root) if client_factory is BossOcrClient else nullcontext():
+            app.state.client = (
+                client_factory(Session(root))
+                if client_factory is BossOcrClient
+                else client_factory()
+            )
+            watcher = None
+            if getattr(app.state, "control_id", None):
+                watcher = asyncio.create_task(
+                    watch_stop(
+                        app.state.client, app.state.server, root, app.state.control_id
+                    )
+                )
             try:
                 yield
             finally:
+                if watcher is not None:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
                 await app.state.client.shutdown()
 
     app = FastAPI(
@@ -61,6 +78,8 @@ def create_app(client_factory=BossOcrClient):
             "status": "ok",
             "service": "boss_ocr",
             "version": 2,
+            "instance_id": client.instance,
+            "control_id": getattr(app.state, "control_id", None),
             "detail_interval_seconds": client.collector.interval,
             "workers": workers,
             "drained": client.operation is None,
@@ -72,7 +91,16 @@ def create_app(client_factory=BossOcrClient):
 
 app = create_app()
 
-if __name__ == "__main__":
+
+def serve(app: FastAPI, port: int = 2936) -> None:
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=2936, workers=1)
+    app.state.control_id = os.environ.pop(ENV, None)
+    app.state.server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, workers=1)
+    )
+    app.state.server.run()
+
+
+if __name__ == "__main__":
+    serve(app)

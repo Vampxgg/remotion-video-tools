@@ -4,15 +4,28 @@ import re
 import time
 from collections import OrderedDict
 from copy import deepcopy
-from itertools import product
+from itertools import product, zip_longest
 from math import ceil
 
+from utils.logger import setup_module_logger
 from utils.settings import BossOcrSettings, settings
 
 from .mapping import UnconfirmedFilter, check_fields, flat_job, query
-from .schema import Halt, key
+from .schema import CaptureRejected, Halt, key
 
 DETAIL_CAP = 4
+INDUSTRY_CAP = 3
+logger = setup_module_logger(__name__, "boss_ocr/worker.log")
+
+
+def industry_batches(filters: dict[str, str]) -> list[dict[str, str]]:
+    if not filters.get("industry"):
+        return [filters]
+    codes = list(dict.fromkeys(filters["industry"].split(",")))
+    return [
+        dict(filters, industry=",".join(codes[i : i + INDUSTRY_CAP]))
+        for i in range(0, len(codes), INDUSTRY_CAP)
+    ]
 
 
 class Cache:
@@ -36,7 +49,7 @@ class Cache:
             self.items.popitem(last=False)
 
 
-def window(session, args, offset, limit, previous, budget):
+def window(session, args, offset, limit, previous, budget, *, include_visible=False):
     cards = {}
     for _ in range(36):
         budget.remaining()
@@ -62,7 +75,9 @@ def window(session, args, offset, limit, previous, budget):
             n = min(offset, len(previous))
             if urls[:n] != previous[:n]:
                 raise Halt("历史列表前缀变化，请核对原页进度")
-            selected = [cards[u] for u in urls[offset:end]]
+            selected = [
+                cards[u] for u in urls[offset : None if include_visible else end]
+            ]
             return selected, urls[:end], len(urls) > end or not ended
     raise Halt("超出列表加载预算，未推进页码")
 
@@ -102,7 +117,20 @@ class Collector:
         if include_description and limit * len(combos) > DETAIL_CAP:
             warnings.append("详情单轮最多核验 4 个候选，已按组合分配，请分批采集")
         # Validate every query before navigating.
-        searches = [query(word, city, filters) for word, city in combos]
+        batches = industry_batches(filters)
+        searches = [
+            [query(word, city, batch) for batch in batches] for word, city in combos
+        ]
+        if len(batches) > 1:
+            warnings.append(
+                f"公司行业每次最多选择 3 项，已分 {len(batches)} 组查询并按岗位去重"
+            )
+            logger.info(
+                "operation_id=%s industry_batches=%s detail_cap=%s",
+                budget.operation_id,
+                [b["industry"] for b in batches],
+                DETAIL_CAP,
+            )
         jobs = []
         pages = 0
         more = False
@@ -122,7 +150,7 @@ class Collector:
                     count = width * pages_needed
                     warnings.append("本轮保留整页，余量请从下一页继续")
             widths.append(width)
-            scope = (args["url"], include_description, width)
+            scope = (tuple(part["url"] for part in args), include_description, width)
             cache_key = (scope, start_page, count, include_raw)
             result = self.pages.get(cache_key)
             if result is None:
@@ -170,20 +198,90 @@ class Collector:
             },
         }
 
-    def _one(self, args, filters, word, code, scope, page, count, raw, budget):
+    def _merged_window(self, searches, scope, offset, count, budget):
+        # A single cursor indexes the union. No group can contribute more than
+        # offset+count distinct rows to this prefix, even when other groups overlap.
+        end = offset + count
+        streams = []
+        more = False
+        for args in searches:
+            cards, _, remaining = window(self.session, args, 0, end, [], budget)
+            streams.append(cards)
+            more |= remaining
+            logger.info(
+                "operation_id=%s group=%s/%s candidates=%s more=%s",
+                budget.operation_id,
+                len(streams),
+                len(searches),
+                len(cards),
+                remaining,
+            )
+        merged = {}
+        for row in zip_longest(*streams):
+            for group, card in enumerate(row):
+                if card is not None:
+                    merged.setdefault(key(card["url"]), (group, card))
+        previous = self.prefixes.get(scope) or []
+        prefix = list(merged)[:end]
+        n = min(offset, len(previous))
+        if prefix[:n] != previous[:n]:
+            raise Halt("行业分组的历史列表前缀变化，请核对原页进度")
+        self.prefixes.put(scope, prefix)
+        selected = list(merged.values())[offset:end]
+        # The last search is still open. Finish its details first, then reopen
+        # each other contributing list once. Its rankings can change, so look
+        # up the original IDs without substituting jobs at the same positions.
+        for_group = {}
+        for position, (group, card) in enumerate(selected):
+            for_group.setdefault(group, []).append((position, card))
+
+        def ordered():
+            for group in sorted(for_group, reverse=True):
+                present = None
+                if scope[1] and group != len(searches) - 1:
+                    original = streams[group]
+                    again, _, _ = window(
+                        self.session,
+                        searches[group],
+                        0,
+                        len(original),
+                        [],
+                        budget,
+                        include_visible=True,
+                    )
+                    present = {key(c["url"]) for c in again}
+                for position, card in for_group[group]:
+                    if present is not None and key(card["url"]) not in present:
+                        yield position, searches[group], None
+                        continue
+                    yield position, searches[group], card
+
+        return ordered(), len(selected), more or len(merged) > end
+
+    def _one(self, searches, filters, word, code, scope, page, count, raw, budget):
         _, detail, width = scope
         offset = (page - 1) * width
         previous = self.prefixes.get(scope) or []
-        cards, prefix, more = window(
-            self.session, args, offset, count, previous, budget
-        )
+        if len(searches) > 1:
+            candidates, size, more = self._merged_window(
+                searches, scope, offset, count, budget
+            )
+        else:
+            cards, prefix, more = window(
+                self.session, searches[0], offset, count, previous, budget
+            )
+            self.prefixes.put(scope, prefix)
+            candidates = ((i, searches[0], card) for i, card in enumerate(cards))
+            size = len(cards)
         jobs = []
         notes = []
         if page > 1 and not previous:
             notes.append("无同页宽历史快照，按当前列表定位，可能重叠或遗漏")
-        self.prefixes.put(scope, prefix)
-        for i, card in enumerate(cards):
+        for i, args, card in candidates:
             try:
+                if card is None:
+                    budget.stage = "search.revisit"
+                    raise CaptureRejected("返回原行业分组时未找到原岗位 ID")
                 check_fields(card, args["city"], filters, allow_missing=detail)
                 if detail:
                     row = self._verified_row(scope, card, args, filters, budget)
@@ -195,13 +293,23 @@ class Collector:
                     if re.search(r"[\ue000-\uf8ff]", row.get("salary") or ""):
                         row["salary"] = None
                         notes.append("列表薪资包含不可读字形，已留空")
-            except UnconfirmedFilter as exc:
+            except (UnconfirmedFilter, CaptureRejected) as exc:
+                logger.warning(
+                    "operation_id=%s stage=%s candidate=%d rejected=%s reason=%s",
+                    budget.operation_id,
+                    budget.stage,
+                    offset + i + 1,
+                    type(exc).__name__,
+                    exc,
+                )
                 notes.append(f"候选 {offset + i + 1} {exc}，已排除")
                 continue
-            jobs.append(flat_job(row, word, code, page + i // width, raw))
-        if cards and not jobs:
-            raise Halt("本窗口无通过核验的岗位，不能判定为尾页")
-        return jobs, max(1, ceil(len(cards) / width)), more, notes
+            jobs.append((i, flat_job(row, word, code, page + i // width, raw)))
+        if size and not jobs:
+            raise Halt(
+                "本窗口无通过核验的岗位，不能判定为尾页。" + "；".join(notes[-2:])
+            )
+        return [job for _, job in sorted(jobs)], max(1, ceil(size / width)), more, notes
 
     def _verified_row(self, scope, card, args, filters, budget):
         k = (scope, card["url"], card["title"], card.get("company"), card.get("salary"))

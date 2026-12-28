@@ -1,28 +1,37 @@
 """Event-loop owned admission, with one serial Windows worker for blocking calls."""
 
 import asyncio
-import logging
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 from services.boss_backend import BackendFailure
+from utils.logger import setup_module_logger
 from utils.settings import settings
 
 from .paging import DETAIL_CAP, Collector
-from .schema import Halt
+from .schema import Halt, PauseDetail, WindowSnapshot
 from .session import Session
 
-logger = logging.getLogger(__name__)
+logger = setup_module_logger(__name__, "boss_ocr/worker.log")
 WORKER = "boss-ocr-1"
 MANUAL = {"paused", "login_required", "account_restricted"}
 
 
 class Budget:
-    def __init__(self, seconds):
+    def __init__(self, seconds: float, operation_id: str | None = None):
+        self.started = time.perf_counter()
         self.end = time.monotonic() + seconds
+        self.operation_id = operation_id or uuid4().hex
+        self.stage = "verify" if operation_id else "collect"
+        self.window: WindowSnapshot = {}
+        self.diagnostic: dict[str, object] = {}
         self.stop = threading.Event()
+
+    def elapsed_ms(self) -> float:
+        return round((time.perf_counter() - self.started) * 1000, 3)
 
     def remaining(self):
         left = self.end - time.monotonic()
@@ -50,6 +59,7 @@ class BossOcrClient:
         self.budget = None
         self.closing = False
         self.verifying = False
+        self.unsaved_pause: PauseDetail | None = None
         self.verification = {
             "state": self.state,
             "checked_at": None,
@@ -70,12 +80,20 @@ class BossOcrClient:
 
     def worker_status(self):
         reason = self._reason()
+        detail = None
+        if reason in MANUAL:
+            detail = (
+                self.unsaved_pause.model_dump()
+                if self.unsaved_pause
+                else self.session.pause_detail
+            )
         return {
             WORKER: {
                 "state": "checking" if self.verifying else self.state,
                 "can_accept": not reason,
                 "in_flight": int(bool(self.operation) and not self.verifying),
                 "unavailable_reason": reason,
+                "pause_detail": detail,
                 "blockers": [reason] if reason else [],
                 "verification": dict(self.verification),
             }
@@ -121,7 +139,15 @@ class BossOcrClient:
             started.add(WORKER)
 
     def _start(self, timeout, fn, *args):
-        self.budget = Budget(timeout)
+        self.budget = Budget(
+            timeout, self.verification["operation_id"] if self.verifying else None
+        )
+        logger.info(
+            "worker_id=%s operation_id=%s start=%s",
+            WORKER,
+            self.budget.operation_id,
+            self.budget.stage,
+        )
         task = asyncio.create_task(self._run(fn, args))
         self.operation = task
         # A cancelled HTTP caller may never retrieve the eventual exception.
@@ -135,22 +161,40 @@ class BossOcrClient:
             )
             self.budget.remaining()
             self.state = "candidate" if self.verifying else "healthy"
+            self.unsaved_pause = None
+            logger.info(
+                "worker_id=%s operation_id=%s state=%s elapsed_ms=%s",
+                WORKER,
+                self.budget.operation_id,
+                self.state,
+                self.budget.elapsed_ms(),
+            )
             if not self.verifying:
+                logger.info(
+                    "operation_id=%s jobs=%d pages=%s has_more=%s",
+                    self.budget.operation_id,
+                    len(result.get("jobs", [])),
+                    result["summary"].get("pages_fetched"),
+                    result["summary"].get("has_more"),
+                )
                 self.verification.update(state="healthy", last_success_at=time.time())
             return result
         except TimeoutError:
             self.state = "unverified"
+            self._log_failure("timeout", "操作超时，节点需重新验证")
             raise
         except Halt as exc:
             if exc.code in MANUAL:
-                self._pause(exc.code)
+                self._pause(exc.code, str(exc))
                 raise BackendFailure(str(exc), "boss_workers_" + exc.code) from exc
+            self._log_failure(exc.code, str(exc))
             raise BackendFailure(
                 str(exc), exc.code, exc.code == "boss_page_invalid"
             ) from exc
         except Exception as exc:
-            logger.error("BOSS OCR worker paused (%s)", type(exc).__name__)
-            self._pause("paused")
+            self._pause(
+                "paused", f"采集运行异常（{type(exc).__name__}），请核查运行环境"
+            )
             raise BackendFailure(
                 "采集异常，需核验窗口及运行环境", "boss_workers_paused"
             ) from exc
@@ -165,11 +209,39 @@ class BossOcrClient:
             self.operation = None
             self.verifying = False
 
-    def _pause(self, state):
+    def _log_failure(self, code: str, message: str) -> dict[str, str | float]:
+        budget = self.budget
+        fields = {
+            "operation_id": budget.operation_id,
+            "failure_stage": budget.stage,
+            "error_code": code,
+            "message": message[:300] or code,
+            "elapsed_ms": budget.elapsed_ms(),
+            "occurred_at": time.time(),
+        }
+        logger.warning(
+            "%s",
+            json.dumps(
+                {
+                    "worker_id": WORKER,
+                    "instance_id": self.instance,
+                    "operation": "verify" if self.verifying else "collect",
+                    **fields,
+                    **budget.window,
+                    **budget.diagnostic,
+                },
+                ensure_ascii=False,
+            ),
+        )
+        return fields
+
+    def _pause(self, state: str, message: str) -> None:
         self.state = state
+        detail = PauseDetail.model_validate(self._log_failure(state, message))
         try:
-            self.session.pause(state)
+            self.session.pause(state, detail)
         except OSError:
+            self.unsaved_pause = detail
             logger.error("无法保存暂停标记，重启前请人工核验")
 
     async def scrape_many(

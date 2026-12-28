@@ -1,11 +1,35 @@
 import re
+from typing import Literal, TypedDict
 from urllib.parse import urlsplit
+
+from pydantic import BaseModel, Field
+
+
+class WindowSnapshot(TypedDict, total=False):
+    window_count: int
+    window_handle: int
+    window_active: bool | None
+    window_minimized: bool | None
+    desktop_status: str
+
+
+class PauseDetail(BaseModel):
+    error_code: Literal["paused", "login_required", "account_restricted"]
+    message: str = Field(min_length=1, max_length=300)
+    failure_stage: str = Field(max_length=64)
+    operation_id: str = Field(max_length=64)
+    occurred_at: float = Field(ge=0, allow_inf_nan=False)
+    elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
 
 
 class Halt(RuntimeError):
     def __init__(self, message, code="boss_page_invalid"):
         super().__init__(message)
         self.code = code
+
+
+class CaptureRejected(Halt):
+    """Bad visual evidence for one candidate. Never used for identity or session failures."""
 
 
 def key(url):
