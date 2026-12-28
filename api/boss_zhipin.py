@@ -8,6 +8,7 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field, model_validator
 
+from services.boss_backend import local_backend
 from services.boss_zhipin_client import get_boss_client
 from utils.logger import setup_module_logger
 from utils.responses import create_standard_response
@@ -22,6 +23,8 @@ _client: Optional[Any] = None
 def _get_client():
     """惰性初始化 BOSS client，避免主服务多 worker 在 import 阶段抢 Chrome/proxy。"""
     global _client
+    if local_backend.get() is not None:
+        return local_backend.get()
     if _client is None:
         _client = get_boss_client()
     return _client

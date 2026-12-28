@@ -123,3 +123,11 @@ def zhilian_id_for_city(city: Optional[str], province: Optional[str] = None) -> 
     info = _lookup(city, province)
     zid = info.get("zhilian_id") if info else None
     return str(zid) if zid is not None else None
+
+
+def city_for_boss_code(code: int) -> Optional[str]:
+    """从同一份城市表反查公开搜索页的城市标签。"""
+    for name, info in _load().items():
+        if str(info.get("boss_code")) == str(code):
+            return name.removesuffix("市")
+    return None

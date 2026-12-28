@@ -144,3 +144,6 @@ tests/fixtures/
 tmp/
 output/
 .playwright-mcp/
+/runtime/boss-ocr/
+/.venv-ocr/
+!/services/boss_ocr/__init__.py

@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 项目根目录（utils/ 的上一级）
@@ -795,6 +796,12 @@ class ZhipinSettings(_Base):
     # 方便联调/灰度环境替换为镜像/模拟服务）
     ZHAOPIN_DICT_URL: str = "https://dict.zhaopin.cn/dict/dictOpenService/getDict"
     ZHAOPIN_DICT_HTTP_TIMEOUT: float = 10.0
+
+
+class BossOcrSettings(_Base):
+    """仅在 2936 启动时加载，不影响主服务和旧版 BOSS 后端。"""
+
+    BOSS_OCR_DETAIL_INTERVAL_SECONDS: float = Field(default=25.0, gt=0, allow_inf_nan=False)
 
 
 class BossZhipinSettings(_Base):

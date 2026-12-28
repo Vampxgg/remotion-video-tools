@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from api.job_search_v2 import get_search_client as get_zhilian_client
+from services.boss_backend import BackendFailure, local_backend
 from services.boss_zhipin_client import BossAccessLimitedError, BossWorkersBusyError, BossWorkersUnavailableError, get_boss_client
 from utils import region_map
 from utils import boss_filters as boss_filters_util
@@ -29,6 +30,7 @@ from utils.settings import settings as _settings
 logger = setup_module_logger(__name__, "logs/jobs/region_search.log")
 
 router = APIRouter()
+_region_auth = require_api_key("REGION_JOBS_API_KEY")
 _boss_client: Optional[Any] = None
 _boss_region_search_proxy_enabled = True
 
@@ -42,6 +44,8 @@ def set_boss_region_search_proxy_enabled(enabled: bool) -> None:
 def _get_boss_region_client():
     """惰性获取 BOSS client，避免主服务导入区域岗位路由时初始化 Chrome/proxy。"""
     global _boss_client
+    if local_backend.get() is not None:
+        return local_backend.get()
     if _boss_client is None:
         _boss_client = get_boss_client()
     return _boss_client
@@ -102,7 +106,7 @@ _boss_circuit = _BossCircuitBreaker()
 
 
 def _boss_worker_status(client: Optional[Any] = None) -> Optional[Dict[str, Any]]:
-    candidate = client if client is not None else _boss_client
+    candidate = client if client is not None else (local_backend.get() or _boss_client)
     if candidate is None:
         return None
     status_fn = getattr(candidate, "worker_status", None)
@@ -492,9 +496,11 @@ def _notify_admin_source_blocked(
         "以业务区域为主输入，同时适配智联招聘和 BOSS 直聘。\n"
         "接口返回统一职位字段、来源状态和保守去重后的区域岗位数据。"
     ),
-    dependencies=[Depends(require_api_key("REGION_JOBS_API_KEY"))],
+    dependencies=[Depends(_region_auth)],
 )
 async def search_region_jobs(payload: RegionJobSearchPayload):
+    if local_backend.get() is not None and payload.sources != [SourceName.BOSS_ZHIPIN]:
+        raise HTTPException(status_code=422, detail="专用后端仅支持 boss_zhipin")
     logger.info(
         "[region-search] city=%s keywords=%s sources=%s detail=%s",
         payload.region.city,
@@ -591,7 +597,7 @@ def _dim_options(dim: str) -> List[str]:
         "供控制面板渲染过滤配置。district 因区县全量达数千条，随 region.city 动态变化，"
         "只标 dynamic_by_city 不吐全量。"
     ),
-    dependencies=[Depends(require_api_key("REGION_JOBS_API_KEY"))],
+    dependencies=[Depends(_region_auth)],
 )
 async def region_search_filters():
     dimensions = []
@@ -876,7 +882,7 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
     invalid = _industry_validation_error(payload, SourceName.BOSS_ZHIPIN, boss_filters_util)
     if invalid is not None:
         return invalid
-    if _boss_region_search_proxy_enabled:
+    if _boss_region_search_proxy_enabled and local_backend.get() is None:
         return await _run_boss_via_service(payload)
 
     boss_client: Optional[Any] = None
@@ -924,6 +930,9 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
         # 抓取的记录数做服务端安全上限；调用方仍可要更多，由上层应用分多轮"慢慢"累积。
         effective_max_records = payload.collection.max_records_per_source
         boss_detail_cap = _settings.REGION_JOBS_BOSS_MAX_DETAIL_RECORDS
+        if local_backend.get() is not None:
+            cap = boss_client.detail_cap
+            boss_detail_cap = min(cap, boss_detail_cap) if boss_detail_cap > 0 else cap
         capped_warning: Optional[str] = None
         if include_description and boss_detail_cap > 0 and effective_max_records > boss_detail_cap:
             capped_warning = (
@@ -968,6 +977,7 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
                 payload.collection.start_page,
                 boss_page_size,
                 boss_filters or None,
+                **({"timeout_seconds": payload.collection.timeout_seconds} if local_backend.get() is not None else {}),
             ),
             timeout=payload.collection.timeout_seconds,
         )
@@ -1020,6 +1030,13 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
             next_page=summary.get("next_page"),
             worker_id=summary.get("worker_id"),
             worker_status=summary.get("worker_status"),
+        )
+    except BackendFailure as exc:
+        return SourceRunResult(
+            source=SourceName.BOSS_ZHIPIN, ok=False, error=str(exc),
+            error_code=exc.code, failure_layer="worker", retryable=exc.retryable,
+            region_code=city_code, queries_attempted=len(payload.query.keywords),
+            pages_requested=pages_requested, worker_status=_boss_worker_status(boss_client),
         )
     except BossWorkersUnavailableError as exc:
         return SourceRunResult(
@@ -1518,7 +1535,7 @@ def _build_response_data(
         "source_status": _build_source_status(results, payload),
         "jobs": all_jobs,
     }
-    if not payload.output.include_source_metadata:
+    if not payload.output.include_source_metadata and local_backend.get() is None:
         data.pop("source_status", None)
     return data
 
@@ -1686,7 +1703,7 @@ async def _source_health(source: str, request: Optional[SourceVerificationReques
             "message": "智联通过真实采集结果验证，暂无独立 worker 探针"})
     if source != "boss_zhipin":
         return create_standard_response(code=400, message="未知岗位来源")
-    if _boss_region_search_proxy_enabled:
+    if _boss_region_search_proxy_enabled and local_backend.get() is None:
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 response = await client.request(
