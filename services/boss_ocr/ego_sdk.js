@@ -15,6 +15,16 @@ if(!tab || tab.openedBy!=='agent' || !tab.targetId) throw Error('not managed');
 if (cfg.space.id!==undefined && (task.spaceId!==cfg.space.id || tab.targetId!==cfg.space.target))
     throw Error('Space or page changed');
 const emit = x=>console.log('BOSSv1:'+JSON.stringify(x));
+let lastCheck=0;
+const guard=async(force=true)=>{
+    if(!force && Date.now()-lastCheck<350)return;
+    const owned=(await listTaskSpaces()).filter(s=>s.name===name);
+    if(owned.length!==1 || owned[0].ownership!=='agent' || (owned[0].id??owned[0].spaceId)!==task.spaceId)
+        throw Error('Space ownership changed; paused');
+    const current=(await task.tabs()).find(t=>t.label==='p1');
+    if(!current||current.openedBy!=='agent'||current.targetId!==tab.targetId)throw Error('Space or page changed');
+    lastCheck=Date.now();
+};
 if (op==='login') {
     if(!/^https:\/\/(www\.)?zhipin\.com\//.test(await page.url()))
         throw Error('Space or page changed');
@@ -30,30 +40,50 @@ if (op==='login') {
             throw Error('not an unused test page');
         await page.goto('https://www.zhipin.com/',{waitUntil:'domcontentloaded',timeout:18000});
     }
-    let status='unknown';
-    for(let i=0;i<10;i++){
-        if(!boss(await page.url())){status='off_site';break}
-        status=await page.evaluate(collectVisible,{mode:'status'});
-        if(status!=='unknown')break;
-        const login=await page.evaluate(()=>[...document.querySelectorAll('button,a')].some(el=>el.getClientRects().length && /^登录(\s*[/注册]+)?$/.test(el.innerText.trim())));
-        if(login){status='login';break}
-        await page.waitForFunction(()=>document.querySelector('.user-nav .nav-figure,.user-nav .user-info,.user-nav .user-name,.nav-figure img,.login-dialog,.captcha-box,.user-nav .btn-login')!==null,undefined,{timeout:700}).catch(()=>false);
+    // A fallback detail may have opened its own challenge. Validate it before p1.
+    const pages=[page];
+    if(op==='check' && args.challenge_page && args.challenge_page!=='p1'){
+        const extra=(await task.tabs()).find(t=>t.label===args.challenge_page);
+        if(!extra || extra.openedBy!=='agent')throw Error('Space or page changed');
+        pages.unshift(task.page(extra.label));
     }
-    // Only classify already displayed warnings. Do not navigate, log body text, or retry.
-    let block_reason=null,signal_location=null;
-    if(status==='blocked'){
-        try {
-            block_reason=await page.evaluate(collectVisible,{mode:'block_reason'});
-            signal_location=await page.evaluate(collectVisible,{mode:'block_location'});
-        } catch {
-            block_reason='unknown_warning';
+    const check=async page=>{
+        let status='unknown';
+        for(let i=0;i<10;i++){
+            if(!boss(await page.url())){status='off_site';break}
+            status=await page.evaluate(collectVisible,{mode:'status'});
+            if(status!=='unknown')break;
+            const login=await page.evaluate(()=>[...document.querySelectorAll('button,a')].some(el=>el.getClientRects().length && /^登录(\s*[/注册]+)?$/.test(el.innerText.trim())));
+            if(login){status='login';break}
+            await page.waitForFunction(()=>document.querySelector('.user-nav .nav-figure,.user-nav .user-info,.user-nav .user-name,.nav-figure img,.login-dialog,.captcha-box,.user-nav .btn-login')!==null,undefined,{timeout:700}).catch(()=>false);
         }
+        // Only classify already displayed warnings. Do not navigate, log body text, or retry.
+        let block_reason=null,signal_location=null;
+        if(status==='blocked'){
+            try {
+                block_reason=await page.evaluate(collectVisible,{mode:'block_reason'});
+                signal_location=await page.evaluate(collectVisible,{mode:'block_location'});
+            } catch {
+                block_reason='unknown_warning';
+            }
+        }
+        return {status,block_reason,signal_location,challenge_page:page.label};
+    };
+    let result;
+    for(const current of pages){
+        result=await check(current);
+        if(result.status!=='ok')break;
     }
-    if(status!=='ok') await task.handOff();
-    emit({status,handedOff:status!=='ok',block_reason,signal_location});
+    if(op==='check') await guard();
+    if(result.status!=='ok') await task.handOff();
+    emit({...result,handedOff:result.status!=='ok'});
 } else if (op==='search' || op==='capture') {
-    const out=await sampleJob(task,page,op,args,collectVisible);
-    if(out.status==='login'||out.status==='blocked'||out.status==='off_site'||out.status==='unknown') await task.handOff();
+    const out=await sampleJob(task,page,op,args,collectVisible,guard);
+    await guard();
+    if(out.status==='login'||out.status==='blocked'||out.status==='off_site'||out.status==='unknown') {
+        await task.handOff();
+        out.handedOff=true;
+    }
     const fs=await import('node:fs/promises');
     await fs.writeFile(cfg.reply,JSON.stringify(out),{flag:'wx'});
     emit({stored:true});

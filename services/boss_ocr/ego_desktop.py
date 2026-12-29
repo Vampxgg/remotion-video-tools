@@ -50,19 +50,18 @@ def place(root: Path, hwnd: int):
     return info
 
 
-def bind_minimized(root: Path):
-    """Bind a single minimized ego window without moving or restoring it."""
+def bind_single_window(root: Path) -> None:
+    """Bind the only ego window without changing its visibility or desktop."""
     from pyvda import AppView
 
     visible = windows()
     if len(visible) != 1:
-        raise Halt("仅支持一个已最小化的 ego 窗口")
-    h, window = next(iter(visible.items()))
-    if window["active"] or not window["minimized"]:
-        raise Halt("请先最小化 ego 窗口")
+        raise Halt("请仅保留一个专属 ego 窗口")
+    h = next(iter(visible))
     view = AppView(hwnd=int(h))
     if view.is_pinned() or view.is_app_pinned():
         raise Halt("禁止绑定跨桌面固定的窗口")
+    # Keep the on-disk mode name for existing bindings and the setup CLI.
     info = {"handle": int(h), "desktop": str(view.desktop.id), "mode": "minimized"}
     state = root / "desktop.json"
     if state.exists():
@@ -87,7 +86,7 @@ def check_window(desktop, snapshot: WindowSnapshot | None = None) -> None:
         raise Halt(
             "未检测到绑定的 ego 采集窗口，请检查窗口是否已关闭或被替换", "paused"
         )
-    if window["active"]:
+    if desktop.get("mode") != "minimized" and window["active"]:
         raise Halt("绑定的 ego 采集窗口位于前台", "paused")
     where = placement(h, desktop["desktop"])
     if snapshot is not None:
@@ -97,9 +96,7 @@ def check_window(desktop, snapshot: WindowSnapshot | None = None) -> None:
     if desktop.get("mode") == "minimized":
         if len(visible) != 1:
             raise Halt(
-                f"检测到 {len(visible)} 个 ego 窗口，最小化模式仅允许一个", "paused"
+                f"检测到 {len(visible)} 个 ego 窗口，普通绑定仅允许一个", "paused"
             )
-        if not window["minimized"]:
-            raise Halt("绑定的 ego 采集窗口未最小化", "paused")
     elif where != "background":
         raise Halt("当前正在查看采集专用桌面，请切回工作桌面", "paused")

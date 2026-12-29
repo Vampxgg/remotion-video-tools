@@ -367,6 +367,33 @@ def test_classification(state, code):
     assert caught.value.code == code
 
 
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [
+        ("rendered_filters", "boss_page_invalid"),
+        ("parameter", "invalid_parameter"),
+        ("path", "paused"),
+    ],
+)
+def test_rendered_scope_mismatch_preserves_page(reason, code):
+    from services.boss_ocr.session import check_page_result
+
+    budget = Budget(5)
+    with pytest.raises(Halt) as captured:
+        check_page_result(
+            "search",
+            {"city": "南通", "word": "ADAS"},
+            {
+                "status": "scope",
+                "reason": reason,
+                "scope": {"city": False, "word": True, "filters": {}},
+            },
+            budget,
+        )
+    assert captured.value.code == code
+    assert budget.diagnostic["city_match"] is False
+
+
 def test_setup_lock_and_sticky_pause(tmp_path):
     s = Session(tmp_path)
     assert s.blocked() == "paused"
@@ -384,7 +411,7 @@ async def test_pause_diagnostic_survives_restart(tmp_path, monkeypatch):
     session = Session(tmp_path)
     for name in ("desktop.json", "ego-space.json"):
         (tmp_path / name).write_text("{}", encoding="utf8")
-    session.desktop = {"handle": 10, "desktop": "d", "mode": "minimized"}
+    session.desktop = {"handle": 10, "desktop": "d", "mode": "dedicated"}
     session.sdk = SimpleNamespace(meta={"id": "private", "target": "private"})
     monkeypatch.setattr(session, "close", lambda: None)
     monkeypatch.setattr(
@@ -403,7 +430,7 @@ async def test_pause_diagnostic_survives_restart(tmp_path, monkeypatch):
         detail = worker["pause_detail"]
         assert detail["operation_id"] == worker["verification"]["operation_id"]
         assert detail["failure_stage"] == "check.before"
-        assert "未最小化" in detail["message"] and detail["elapsed_ms"] >= 0
+        assert "专用桌面" in detail["message"] and detail["elapsed_ms"] >= 0
         assert worker["unavailable_reason"] == "paused" and not worker["can_accept"]
         event = json.loads(events[-1])
         assert (
@@ -750,6 +777,11 @@ def test_page_rejects_out_of_scope_and_fails_closed(credentials):
         status = resp.json()["data"]["source_status"]["boss_zhipin"]
         assert not status["ok"] and not status["retryable"]
         assert status["error_code"] == "boss_workers_account_restricted"
+        client.session.pause("security_verification")
+        resp = api.post(REGION, json=PAYLOAD)
+        status = resp.json()["data"]["source_status"]["boss_zhipin"]
+        assert status["error_code"] == "boss_workers_security_verification"
+        assert not status["retryable"] and not client.session.searches
 
 
 def test_missing_district_requires_visible_evidence():
@@ -799,7 +831,7 @@ def test_sdk_matches_installed_build_during_pending_update(tmp_path, monkeypatch
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows window guard")
-def test_minimized_mode_stops_on_restore_or_extra_window(monkeypatch):
+def test_ordinary_window_accepts_restore_but_rejects_extra_window(monkeypatch):
     from services.boss_ocr import ego_desktop
 
     state = {"10": {"active": False, "minimized": True}}
@@ -810,8 +842,7 @@ def test_minimized_mode_stops_on_restore_or_extra_window(monkeypatch):
     with pytest.raises(Halt):
         ego_desktop.check_window({"desktop": "d", "handle": 10})
     state["10"]["minimized"] = False
-    with pytest.raises(Halt):
-        ego_desktop.check_window(binding)
+    ego_desktop.check_window(binding)
     state["10"]["minimized"] = True
     state["11"] = dict(state["10"])
     with pytest.raises(Halt):
@@ -820,3 +851,127 @@ def test_minimized_mode_stops_on_restore_or_extra_window(monkeypatch):
     monkeypatch.setattr(ego_desktop, "placement", lambda *_: "moved")
     with pytest.raises(Halt):
         ego_desktop.check_window(binding)
+
+
+def rolling(session, seen, size=4):
+    return Collector(session, interval=0).collect(
+        Budget(5), ["工程师"], [CITY], 1, size, True, True, 2, size, {}, boss_seen=seen
+    )
+
+
+@pytest.mark.parametrize(
+    "order,expected",
+    [
+        ([9, 0, 1, 2, 3, 4, 5, 6, 7], [9, 4, 5, 6]),
+        ([0, 2, 3, 4, 5, 6, 7], [4, 5, 6, 7]),
+        ([2, 0, 4, 1, 5, 3, 6, 7], [4, 5, 6, 7]),
+    ],
+)
+def test_rolling_repositions_after_restart(order, expected):
+    s = FakeSession()
+    s.cards = [card(i) for i in order]
+    r = rolling(s, [f"A_{i}~" for i in range(4)])
+    assert [j["encrypt_job_id"] for j in r["jobs"]] == [f"A_{i}~" for i in expected]
+    assert len(s.details) == 4 and r["summary"]["boss_batch"]["complete"]
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_unconfirmed_tail_keeps_trusted_details(count):
+    class SlowTail(FakeSession):
+        def search(self, args, budget):
+            if args.get("advance"):
+                check_page_result(
+                    "search", args, {"status": "growth_unconfirmed"}, budget
+                )
+            return {"cards": self.cards, "empty": False, "more": None}
+
+    from services.boss_ocr.session import check_page_result
+
+    result = rolling(SlowTail(count), [])
+    assert len(result["jobs"]) == min(3, count)
+    summary = result["summary"]
+    assert not summary["boss_batch"]["complete"]
+    assert summary["pages_fetched"] == 0
+    assert summary["has_more"] is None and summary["next_page"] is None
+
+
+def test_rolling_preserves_hole():
+    s = FakeSession()
+    s.cards[1] = {"title": "缺链接"}
+    r = rolling(s, [])
+    assert len(r["jobs"]) == 3
+    assert r["summary"]["boss_batch"]["slots"] == ["A_0~", None, "A_2~", "A_3~"]
+    assert r["summary"]["has_more"] is None and r["summary"]["next_page"] is None
+    assert not r["summary"]["boss_batch"]["complete"]
+
+
+def test_rolling_rejected_detail_counts_slot():
+    s = FakeSession()
+    s.reject.add("工程师 1")
+    r = rolling(s, [])
+    assert len(r["jobs"]) == 3 and r["summary"]["boss_batch"]["complete"]
+    assert (
+        rolling(s, r["summary"]["boss_batch"]["slots"])["jobs"][0]["encrypt_job_id"]
+        == "A_4~"
+    )
+
+
+def test_title_conflict_is_local():
+    from services.boss_ocr.recognize import evidence
+    from services.boss_ocr.schema import CaptureRejected
+
+    with pytest.raises(CaptureRejected):
+        evidence(
+            card(1),
+            {"row": dict(card(1), title="different"), "card": card(1)},
+            "unused",
+        )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows window guard")
+def test_bind_single_window_preserves_saved_mode_in_foreground(monkeypatch, tmp_path):
+    from services.boss_ocr import ego_desktop
+
+    view = SimpleNamespace(
+        is_pinned=lambda: False,
+        is_app_pinned=lambda: False,
+        desktop=SimpleNamespace(id="workspace"),
+    )
+    monkeypatch.setitem(sys.modules, "pyvda", SimpleNamespace(AppView=lambda hwnd: view))
+    monkeypatch.setattr(
+        ego_desktop, "windows", lambda: {"10": {"active": True, "minimized": False}}
+    )
+
+    monkeypatch.setattr(ego_desktop, "placement", lambda *_: "viewing")
+    ego_desktop.bind_single_window(tmp_path)
+
+    binding = json.loads((tmp_path / "desktop.json").read_text("utf8"))
+    assert binding == {"handle": 10, "desktop": "workspace", "mode": "minimized"}
+    ego_desktop.check_window(binding)
+
+
+def test_rolling_partial_through_http(credentials):
+    c = fake_client()
+    c.session.cards[1] = {"title": "未确定"}
+    with TestClient(create_app(lambda: c), headers=KEY) as api:
+        api.post(HEALTH, json={})
+        for _ in range(60):
+            if api.get(HEALTH).json()["data"]["dispatchable_workers"]:
+                break
+            time.sleep(0.01)
+        response = api.post(
+            REGION,
+            json={
+                **PAYLOAD,
+                "collection": {
+                    "detail_level": "description",
+                    "max_records_per_source": 4,
+                    "boss_seen": [],
+                },
+            },
+        )
+        result = response.json()["data"]
+        meta = result["source_status"]["boss_zhipin"]
+        assert len(result["jobs"]) == 3, meta
+        assert meta["boss_batch"]["slots"] == ["A_0~", None, "A_2~", "A_3~"]
+        assert meta.get("has_more") is None and meta.get("next_page") is None

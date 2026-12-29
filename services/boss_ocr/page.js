@@ -27,17 +27,19 @@
  const status=()=>{
    const text=document.body?.innerText || "";
    const block=reason=>mode==="block_reason"?reason:"blocked";
-   if(one(document,challenge))return block("verification_element");
-   // "完成验证报告" describes writing a validation report. Only disambiguate
-   // this noun phrase in a single JD. Prompts and mixed signals still stop.
-   if(/安全验证|完成验证/.test(text)){
-     const reportOnly=classifyWarning()==="job_description" &&
-       !/安全验证|完成验证(?!报告)|请[^。；\n]{0,12}完成验证/.test(text) &&
-       !one(document,'[aria-modal="true"],dialog[open],[role="dialog"],[role="alert"]');
-     if(!reportOnly)return block("verification_text");
-   }
+   // A verification prompt must never downgrade an explicit denial or rate limit.
+   if(/账号受限|账号异常|账号已被限制|账号被封禁|访问被限制|当前访问存在异常|拒绝访问/.test(text))return block("restriction_text");
    if(/访问频繁|访问过于频繁|操作频繁/.test(text))return block("frequency_text");
-   if(/账号受限|账号异常|访问被限制|当前访问存在异常|拒绝访问/.test(text))return block("restriction_text");
+   if(one(document,challenge))return block("verification_element");
+   if(location.pathname==="/web/passport/zp/verify.html")return block("verification_page");
+   // Only exclude unambiguous work qualifications in the one identified JD.
+   if(/安全验证|完成验证/.test(text)){
+     const rest=text.replace(/具备车载网络安全验证经验/g,"");
+     const jobOnly=classifyWarning()==="job_description" &&
+       !/安全验证|完成验证(?!报告)|请[^。；\n]{0,12}完成验证/.test(rest) &&
+       !one(document,'[aria-modal="true"],dialog[open],[role="dialog"],[role="alert"]');
+     if(!jobOnly)return block("verification_text");
+   }
    if(mode==="block_reason")return null;
    if(one(document,'.login-dialog,.sign-wrap-v2,.login-register,.login-box,.user-nav .btn-login,.nav-login .btn-login')||/请先登录|扫码登录|登录后查看完整/.test(text))return "login";
    return one(document,'.user-nav .nav-figure,.user-nav .user-info,.nav-figure img,.user-nav a[href*="resume"],.user-nav a[href*="/web/geek/chat"],.user-nav .user-name,.user-nav .avatar')?"ok":"unknown";
@@ -75,18 +77,21 @@
  const card=".job-card-wrapper,.job-card-box,.job-list-item,.job-card,.job-primary,.job-item";
  if(mode==="list"){
    const cards=[],seen=new Set();
-   for(const a of all(document,'a[href*="/job_detail/"]')){
-     if(a.closest(preview+",.job-recommend,.recommend-list,aside"))continue;
-     const parent=a.closest(card)||a.closest("li")||a;
+   // Keep holes in DOM order. Never append a synthetic tail card.
+   const root=one(document,'.job-list-container')||document;
+   const wrappers='.job-card-wrapper,.job-list-item,.job-card-box';
+   for(const el of all(root,wrappers+',a[href*="/job_detail/"]')){
+     if(el.closest(preview+",.job-recommend,.recommend-list,aside,footer"))continue;
+     const parent=el.closest(".job-card-wrapper,.job-list-item")||el.closest(card)||el.closest("li")||el;
+     if(root===document && parent===el && !el.matches(wrappers) && !el.matches('.job-name'))continue;
      if(seen.has(parent))continue;
      seen.add(parent);
-     cards.push({...row(parent),url:a.origin+a.pathname});
+     const a=parent.matches('a[href*="/job_detail/"]')?parent:one(parent,'a[href*="/job_detail/"]');
+     cards.push({...row(parent),url:a?a.origin+a.pathname:null});
    }
    const next=one(document,'.options-pages .next,.ui-page .next,.page .next,.pagination .next,.page-next,.btn-next,[aria-label="下一页"],a[rel="next"]');
    const disabled=':disabled,.disabled,.is-disabled,[disabled],[aria-disabled="true"]';
    const empty=!!one(document,'.job-empty,.search-no-result,.job-list-empty,.search-empty')||/没有找到相关职位|暂无相关职位|没有符合条件的职位/.test(document.body.innerText);
-   const unlinked=all(document,".job-card-wrapper,.job-list-item").filter(n=>!n.closest(preview+",aside,.job-recommend,.recommend-list") && !one(n,'a[href*="/job_detail/"]')).length;
-   if(unlinked)cards.push({title:"缺少公开详情链接"});
    return {cards,empty,hasPreview:!!one(document,preview),
      more:next?!next.matches(disabled)&&!next.parentElement.matches(disabled):null,
      page:Number(txt(document,'.options-pages .selected,.ui-page .cur,.pagination [aria-current=page]'))||null};

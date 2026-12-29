@@ -1,5 +1,6 @@
-"""One explicitly provisioned ego Space. Only the setup command may create or resume it."""
+"""One explicitly provisioned ego Space. A returned handoff only permits a read-only check."""
 
+import hashlib
 import json
 import os
 import time
@@ -17,6 +18,29 @@ from .recognize import evidence, validate_ocr
 from .schema import CaptureRejected, Halt, PauseDetail, WindowSnapshot
 
 ROOT = Path(__file__).resolve().parents[2] / "runtime" / "boss-ocr"
+SECURITY = "security_verification"
+VERIFY_MESSAGE = "请在原 Ego 页面完成人工安全验证，返回已登录页面后点击「交还给 Agent」。系统将自动验证 Worker"
+
+
+def binding_revision(space: dict, desktop: dict) -> str:
+    data = json.dumps([space, desktop], sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_access(result: dict, budget) -> None:
+    if result.get("status") == "login":
+        raise Halt("页面要求登录，请在专属 Space 内人工核验", "login_required")
+    if result.get("status") != "blocked":
+        return
+    reason, location = result.get("block_reason"), result.get("signal_location")
+    budget.diagnostic.update(block_reason=reason, signal_location=location)
+    if result.get("handedOff") is True and (
+        reason in {"verification_element", "verification_page"}
+        or (reason == "verification_text" and location == "page_or_dialog")
+    ):
+        budget.diagnostic["challenge_page"] = result.get("challenge_page") or "p1"
+        raise Halt(VERIFY_MESSAGE, SECURITY)
+    raise Halt("页面显示访问限制，请人工核验账号", "account_restricted")
 
 
 def check_page_result(op: str, args: dict, result: dict, budget) -> None:
@@ -62,6 +86,18 @@ def check_page_result(op: str, args: dict, result: dict, budget) -> None:
             differences.append("关键词不符")
         if missing:
             differences.append("未选中 " + "、".join(missing))
+        if (
+            result.get("reason") == "rendered_filters"
+            and not field
+            and not missing
+            and expected == actual
+            and (scope.get("city") is False or scope.get("word") is False)
+        ):
+            # The URL matched the validated request. An unconfirmed display is local
+            # to this page, and must never be accepted as a different search.
+            raise Halt(
+                "本次搜索条件未通过核验，" + "，".join(differences), "boss_page_invalid"
+            )
         industry = (
             field == "industry"
             or missing
@@ -86,6 +122,8 @@ def check_page_result(op: str, args: dict, result: dict, budget) -> None:
         "mismatch": "详情与候选岗位不一致",
     }
     if state in explanations:
+        if op == "capture" and state in ("changed", "missing", "mismatch"):
+            raise CaptureRejected(explanations[state])
         raise Halt(explanations[state], "boss_page_invalid")
     raise Halt(
         {
@@ -144,7 +182,9 @@ class Session:
                     "message": "暂停标记未记录有效的具体原因，请人工核查"
                 }
                 return "paused"
-            self.pause_detail = detail.model_dump()
+            self.pause_detail = detail.model_dump(
+                exclude={"binding_revision"}, exclude_none=True
+            )
             return detail.error_code
         for name in ("ego-space.json", "desktop.json"):
             if not (self.root / name).is_file():
@@ -154,13 +194,61 @@ class Session:
 
     def pause(self, state: str, diagnostic: PauseDetail | None = None) -> None:
         flag = self.root / "PAUSED"
-        marker = diagnostic.model_dump_json() if diagnostic else state
-        flag.write_text(marker, "utf8")
+        if state == SECURITY and diagnostic and self.sdk and self.desktop:
+            diagnostic.binding_revision = binding_revision(self.sdk.meta, self.desktop)
+        marker = diagnostic.model_dump_json(exclude_none=True) if diagnostic else state
+        tmp = flag.with_suffix(".tmp")
+        tmp.write_text(marker, "utf8")
+        tmp.replace(flag)
 
-    def guard(self, snapshot: WindowSnapshot) -> None:
+    def pending_handoff(self) -> bytes | None:
+        """Pin automatic checks to the exact pause and both original bindings."""
+        if (self.root / "STOP").exists() or not (self.root / "PAUSED").is_file():
+            return None
+        raw = (self.root / "PAUSED").read_bytes()
+        detail = PauseDetail.model_validate_json(raw)
+        if detail.error_code != SECURITY or not detail.binding_revision:
+            return None
+        space, desktop = (
+            json.loads((self.root / name).read_text("utf8"))
+            for name in ("ego-space.json", "desktop.json")
+        )
+        if not space.get("id") or not space.get("target") or not desktop.get("handle"):
+            return None
+        if binding_revision(space, desktop) != detail.binding_revision:
+            return None
+        if self.sdk and (self.sdk.meta != space or self.desktop != desktop):
+            return None
+        return raw
+
+    def returned_handoff(self) -> bytes | None:
+        from .ego_watch import windows
+
+        raw = self.pending_handoff()
+        if raw is None:
+            return None
+        desktop = json.loads((self.root / "desktop.json").read_text("utf8"))
+        if str(desktop["handle"]) not in windows():
+            return None  # Do not restart a browser that the operator closed.
+        # Inventory only. Never claim, take over or touch a user-controlled page.
+        sdk = self.sdk or SDK(self.root, existing_only=True)
+        result = sdk.call("inspect", {"inventoryOnly": True}, timeout=8)
+        return raw if result.get("status") == "present" else None
+
+    def complete_handoff(self, raw: bytes) -> None:
+        if self.pending_handoff() != raw:
+            raise Halt("暂停或绑定已变化，保持停采", "paused")
+        dest = self.root / "archive" / hashlib.sha256(raw).hexdigest()[:16]
+        dest.mkdir(parents=True, exist_ok=True)
+        (self.root / "PAUSED").rename(dest / "PAUSED")
+
+    def guard(self, snapshot: WindowSnapshot, handoff: bytes | None = None) -> None:
         from .ego_desktop import check_window
 
-        if self.blocked():
+        if handoff is not None:
+            if self.pending_handoff() != handoff:
+                raise Halt("暂停或绑定已变化，保持停采", "paused")
+        elif self.blocked():
             message = (self.pause_detail or {}).get("message", "会话未绑定或已暂停")
             raise Halt(str(message), "paused")
         if self.sdk is None:
@@ -168,8 +256,10 @@ class Session:
             import comtypes
 
             comtypes.CoInitialize()
-            self.sdk = SDK(self.root)
+            self.sdk = SDK(self.root, existing_only=True)
             self.desktop = json.loads((self.root / "desktop.json").read_text("utf8"))
+            if handoff is not None and self.pending_handoff() != handoff:
+                raise Halt("采集绑定已变化，保持停采", "paused")
         if not self.sdk.meta.get("id") or not self.sdk.meta.get("target"):
             raise Halt("缺少 Space 绑定", "paused")
         check_window(self.desktop, snapshot)
@@ -181,7 +271,8 @@ class Session:
         budget.stage = f"{op}.before"
         budget.window.clear()
         budget.diagnostic.clear()
-        self.guard(budget.window)
+        handoff = budget.handoff if op == "check" else None
+        self.guard(budget.window, handoff)
 
         budget.stage = f"{op}.monitor"
         existing = set(windows())
@@ -190,23 +281,19 @@ class Session:
             result = self.sdk.call(op, args, timeout=min(32, budget.remaining()))
             time.sleep(0.05)
         budget.stage = f"{op}.page"
-        state = result.get("status")
-        if state == "login":
-            raise Halt("页面要求登录，请在专属 Space 内人工核验", "login_required")
-        if state == "blocked":
-            budget.diagnostic.update(
-                block_reason=result.get("block_reason"),
-                signal_location=result.get("signal_location"),
-            )
-            raise Halt("页面显示访问限制，请人工核验账号", "account_restricted")
+        check_access(result, budget)
         if any(
-            e["hwnd"] == str(self.desktop["handle"]) or e["hwnd"] not in existing
+            (
+                self.desktop.get("mode") != "minimized"
+                and e["hwnd"] == str(self.desktop["handle"])
+            )
+            or e["hwnd"] not in existing
             for e in watch.events
         ):
             budget.stage = f"{op}.focus"
             raise Halt("执行期间检测到采集窗口或新 ego 窗口进入前台", "paused")
         budget.stage = f"{op}.after"
-        self.guard(budget.window)
+        self.guard(budget.window, handoff)
         budget.remaining()
         budget.stage = f"{op}.page"
         check_page_result(op, args, result, budget)
@@ -214,7 +301,12 @@ class Session:
         return result
 
     def verify(self, budget):
-        self.call("check", {}, budget)
+        args = {}
+        if budget.handoff:
+            args["challenge_page"] = PauseDetail.model_validate_json(
+                budget.handoff
+            ).challenge_page
+        self.call("check", args, budget)
 
     def search(self, args, budget):
         return self.call("search", args, budget)["list"]
@@ -223,15 +315,19 @@ class Session:
         with TemporaryDirectory(prefix="boss-ocr-") as folder:
             for detail in (False, True):
                 base = (Path(folder) / ("detail" if detail else "preview")).as_posix()
-                result = self.call(
-                    "capture",
-                    dict(args, job=card["url"], base=base, detail=detail),
-                    budget,
-                )
-                if result["status"] == "ok":
-                    budget.stage = "capture.evidence"
-                    row, shots = evidence(card, result, base)
-                    break
+                try:
+                    result = self.call(
+                        "capture",
+                        dict(args, job=card["url"], base=base, detail=detail),
+                        budget,
+                    )
+                    if result["status"] == "ok":
+                        budget.stage = "capture.evidence"
+                        row, shots = evidence(card, result, base)
+                        break
+                except CaptureRejected:
+                    if detail:
+                        raise
             else:
                 raise CaptureRejected("无法核验完整正文")
         budget.remaining()

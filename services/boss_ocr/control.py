@@ -19,7 +19,7 @@ from .client import WORKER
 from .ego_sdk import SDK
 from .managed import ManagedService, read_json, save_json
 from .schema import Halt
-from .session import ROOT, Session, exclusive
+from .session import ROOT, SECURITY, VERIFY_MESSAGE, Session, exclusive
 from .setup import provision, verify
 
 SPACE = "ego-space.json"
@@ -35,13 +35,13 @@ MESSAGES = {
     "unknown": "无法确认页面状态，请检查 ego 和原采集页",
     "off_site": "原标签不在 BOSS 站内，请人工核对",
     "blocked": "页面显示访问限制，请本人处理，未恢复接单",
-    "login": "请在指定 Space 登录，完成后最小化 ego 窗口",
+    "login": "请在指定 Space 登录，完成后核验窗口",
     "ok": "已确认登录，等待绑定和验证",
     "verified": "验证通过，本机可接单，派单由 data_server 决定",
     "started": "2936 已启动，请核对 Worker 验证状态",
     "stopped": "2936 已正常退出",
     "archived": "原绑定已归档，个人 Space 保持不变",
-    "minimized": "已绑定唯一最小化窗口",
+    "minimized": "已绑定专属窗口",
     "placed": "已绑定独立桌面",
     "reviewed": "已记录人工核查，登录和窗口核验成功后才会归档旧标记",
     "launched": "已请求打开 ego，请等待浏览器就绪后检查绑定",
@@ -277,6 +277,8 @@ class Control(ManagedService):
             self.start()
             return "started"
         code, _ = self.pause()
+        if code == SECURITY:
+            raise Halt(VERIFY_MESSAGE)
         if code == "account_restricted":
             raise Halt("账号受限，已保留暂停和绑定，请本人处理")
         if action == "finish" and not self.recoverable():
@@ -292,7 +294,7 @@ class Control(ManagedService):
                 self.health()
                 or original != self.revision(None)
                 or (self.root / "STOP").exists()
-                or self.pause()[0] == "account_restricted"
+                or self.pause()[0] in {"account_restricted", SECURITY}
             ):
                 raise Halt("服务或停采状态已变化，操作中止")
             self.inspection = None
@@ -345,9 +347,21 @@ class Control(ManagedService):
             if result != "ok":
                 return result
         self.record("start", "绑定已完成，正在启动 2936")
-        self.start()
-        self.record("verify", "正在验证 boss-ocr-1")
-        verify()
+        archived = self.root / "archive" / self.active["id"] / "PAUSED"
+        try:
+            self.start()
+            self.record("verify", "正在验证 boss-ocr-1")
+            verify()
+        except Exception:
+            if archived.exists():
+                flag = self.root / "PAUSED"
+                try:
+                    # Never replace a newer pause (including login / account restrictions).
+                    os.link(archived, flag)
+                except FileExistsError:
+                    pass
+                self.record("check", "验证未完成，已保留暂停保护")
+            raise
         return "verified"
 
     def update_flow(self, state: str) -> None:
@@ -382,6 +396,11 @@ class Control(ManagedService):
         if self.legacy():
             return self.reviewed_revision == self.revision(None)
         stage = detail.get("failure_stage", "")
+        if stage == "capture.evidence":
+            return code == "paused" and detail.get("message") in {
+                "同岗字段发生变化 " + field for field in
+                ("title","salary","city","degree","experience","company","company_url")
+            }
         return (
             code == "paused"
             and stage.endswith((".before", ".focus", ".after", ".sdk", ".page"))
@@ -408,7 +427,7 @@ class Control(ManagedService):
             and desktop.get("mode") == "minimized"
             and str(desktop.get("handle")) not in self.windows()
         ):
-            self.rebind_minimized()
+            self._rebind_single_window()
         elif desktop:
             from .ego_desktop import check_window
 
@@ -430,11 +449,11 @@ class Control(ManagedService):
         self.reviewed_revision = None
         return "ok"
 
-    def rebind_minimized(self) -> None:
+    def _rebind_single_window(self) -> None:
         visible = self.windows()
-        if len(visible) != 1 or not next(iter(visible.values()))["minimized"]:
-            raise Halt("原采集窗口已丢失，请仅保留一个已最小化的 ego 采集窗口")
-        self.record("bind", "原窗口已失效，备份后重新绑定唯一最小化窗口")
+        if len(visible) != 1:
+            raise Halt("原采集窗口已丢失，请仅保留一个专属 ego 采集窗口")
+        self.record("bind", "原窗口已失效，备份后重新绑定专属窗口")
         backup = self.root / "archive" / self.active["id"] / DESKTOP
         backup.parent.mkdir(parents=True, exist_ok=True)
         path = self.root / DESKTOP

@@ -34,19 +34,26 @@ def create_app(client_factory=BossOcrClient, *, root=ROOT):
                 if client_factory is BossOcrClient
                 else client_factory()
             )
-            watcher = None
+            watchers = []
+            if client_factory is BossOcrClient:
+                watchers.append(asyncio.create_task(app.state.client.watch_handoffs()))
             if getattr(app.state, "control_id", None):
-                watcher = asyncio.create_task(
-                    watch_stop(
-                        app.state.client, app.state.server, root, app.state.control_id
+                watchers.append(
+                    asyncio.create_task(
+                        watch_stop(
+                            app.state.client,
+                            app.state.server,
+                            root,
+                            app.state.control_id,
+                        )
                     )
                 )
             try:
                 yield
             finally:
-                if watcher is not None:
+                for watcher in watchers:
                     watcher.cancel()
-                    await asyncio.gather(watcher, return_exceptions=True)
+                await asyncio.gather(*watchers, return_exceptions=True)
                 await app.state.client.shutdown()
 
     app = FastAPI(

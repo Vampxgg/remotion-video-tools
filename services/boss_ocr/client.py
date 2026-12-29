@@ -13,11 +13,11 @@ from utils.settings import settings
 
 from .paging import DETAIL_CAP, Collector
 from .schema import Halt, PauseDetail, WindowSnapshot
-from .session import Session
+from .session import SECURITY, Session
 
 logger = setup_module_logger(__name__, "boss_ocr/worker.log")
 WORKER = "boss-ocr-1"
-MANUAL = {"paused", "login_required", "account_restricted"}
+MANUAL = {"paused", "login_required", "account_restricted", SECURITY}
 
 
 class Budget:
@@ -29,6 +29,7 @@ class Budget:
         self.window: WindowSnapshot = {}
         self.diagnostic: dict[str, object] = {}
         self.stop = threading.Event()
+        self.handoff: bytes | None = None
 
     def elapsed_ms(self) -> float:
         return round((time.perf_counter() - self.started) * 1000, 3)
@@ -128,20 +129,54 @@ class BossOcrClient:
             return
         if reason == "paused" and not allow_paused:
             return
+        self._start_verification()
+        if started is not None:
+            started.add(WORKER)
+
+    def _start_verification(self, handoff=None):
         self.verification = {
             "state": "checking",
             "operation_id": uuid4().hex,
             "checked_at": time.time(),
         }
         self.verifying = True
-        self._start(40, self.session.verify)
-        if started is not None:
-            started.add(WORKER)
+        self._start(40, self.session.verify, handoff=handoff)
 
-    def _start(self, timeout, fn, *args):
+    async def check_handoff(self):
+        if (
+            self.closing
+            or self.operation
+            or self.unsaved_pause
+            or self._reason() != SECURITY
+        ):
+            return
+        raw = await asyncio.get_running_loop().run_in_executor(
+            self.executor, self.session.returned_handoff
+        )
+        if (
+            raw
+            and not self.closing
+            and not self.operation
+            and self.session.pending_handoff() == raw
+        ):
+            self._start_verification(raw)
+
+    async def watch_handoffs(self):
+        while True:
+            try:
+                await self.check_handoff()
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+                logger.warning(
+                    "检查 Ego 交还状态失败，保持暂停 (%s)", type(exc).__name__
+                )
+                await asyncio.sleep(25)
+            await asyncio.sleep(5)
+
+    def _start(self, timeout, fn, *args, handoff=None):
         self.budget = Budget(
             timeout, self.verification["operation_id"] if self.verifying else None
         )
+        self.budget.handoff = handoff
         logger.info(
             "worker_id=%s operation_id=%s start=%s",
             WORKER,
@@ -160,6 +195,10 @@ class BossOcrClient:
                 self.executor, fn, self.budget, *args
             )
             self.budget.remaining()
+            if self.budget.handoff:
+                if self.closing:
+                    raise TimeoutError("服务正在停止")
+                self.session.complete_handoff(self.budget.handoff)
             self.state = "candidate" if self.verifying else "healthy"
             self.unsaved_pause = None
             logger.info(
@@ -180,8 +219,11 @@ class BossOcrClient:
                 self.verification.update(state="healthy", last_success_at=time.time())
             return result
         except TimeoutError:
-            self.state = "unverified"
-            self._log_failure("timeout", "操作超时，节点需重新验证")
+            if self.budget.handoff and not self.closing:
+                self._pause("paused", "交还后验证超时，请人工核查原页面")
+            else:
+                self.state = "unverified"
+                self._log_failure("timeout", "操作超时，节点需重新验证")
             raise
         except Halt as exc:
             if exc.code in MANUAL:
@@ -237,10 +279,19 @@ class BossOcrClient:
 
     def _pause(self, state: str, message: str) -> None:
         self.state = state
-        detail = PauseDetail.model_validate(self._log_failure(state, message))
+        fields = self._log_failure(state, message)
+        if state == SECURITY:
+            fields["challenge_page"] = self.budget.diagnostic.get("challenge_page")
+        detail = PauseDetail.model_validate(fields)
         try:
+            if (
+                self.budget.handoff
+                and self.session.pending_handoff() != self.budget.handoff
+            ):
+                self.state = self.session.blocked() or "paused"
+                return
             self.session.pause(state, detail)
-        except OSError:
+        except (OSError, ValueError):
             self.unsaved_pause = detail
             logger.error("无法保存暂停标记，重启前请人工核验")
 
@@ -257,6 +308,7 @@ class BossOcrClient:
         filters=None,
         *,
         timeout_seconds=None,
+        boss_seen: list[str] | None = None,
     ):
         reason = self._reason()
         if reason:
@@ -278,6 +330,7 @@ class BossOcrClient:
             start_page,
             page_size,
             filters or {},
+            boss_seen,
         )
         budget = self.budget
         try:

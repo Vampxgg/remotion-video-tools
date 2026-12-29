@@ -11,7 +11,7 @@ from utils.settings import settings
 from .client import WORKER
 from .ego_sdk import SDK
 from .schema import Halt
-from .session import ROOT, exclusive
+from .session import ROOT, SECURITY, VERIFY_MESSAGE, Session, exclusive
 
 
 def verify():
@@ -68,6 +68,8 @@ def provision(
     """Caller must hold the session lock for the complete setup operation."""
     if (root / "STOP").exists():
         raise Halt("STOP 仍存在")
+    if Session(root).blocked() == SECURITY:
+        raise Halt(VERIFY_MESSAGE)
     if action != "open" and not (root / "ego-space.json").exists():
         raise Halt("请先运行 open")
     sdk = SDK(root)
@@ -84,11 +86,11 @@ def provision(
     elif action == "resume":
         result = sdk.call("resume")
     elif action == "minimized":
-        from .ego_desktop import bind_minimized
+        from .ego_desktop import bind_single_window
 
         if sdk.call("check").get("status") != "ok":
             raise Halt("请先完成登录及 resume")
-        bind_minimized(root)
+        bind_single_window(root)
         return "minimized"
     else:
         from .ego_desktop import place, windows
@@ -124,7 +126,7 @@ def main():
     with exclusive():
         status = provision(args.action, ROOT, args.hwnd)
     if status == "minimized":
-        print("已绑定唯一最小化窗口，不移动桌面")
+        print("已绑定专属窗口，不移动桌面")
     elif status == "placed":
         print("已绑定独立桌面")
     elif status != "listed":

@@ -58,6 +58,64 @@ def test_segment_integrity_and_id(tmp_path):
         )
 
 
+def test_live_list_preserves_missing_links_and_excludes_footer():
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True, channel="chrome")
+        try:
+            page = browser.new_page()
+            page.set_content("""<base href="https://www.zhipin.com/">
+                <div class="job-list-container"><ul class="rec-job-list">
+                <li class="card-area"><div class="job-card-box"><a class="job-name" href="/job_detail/a.html">A</a></div></li>
+                <li class="card-area"><div class="job-card-box"><b class="job-name">B</b></div></li>
+                <li class="card-area"><div class="job-card-box"><a class="job-name" href="/job_detail/c.html">C</a></div></li>
+                </ul></div><footer><a href="/job_detail/other.html">extra</a></footer>""")
+            cards = page.evaluate(
+                (ROOT / "page.js").read_text("utf8"), {"mode": "list"}
+            )["cards"]
+            assert [card["title"] for card in cards] == ["A", "B", "C"]
+            assert cards[1]["url"] is None
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("event", ["resize", "takeover"])
+def test_interruption_stops_before_next_screenshot(event):
+    pw = pytest.importorskip("playwright.sync_api")
+    script = (
+        """async ({args,event})=>{
+        let count=0;
+        const page={url:()=>args.url,evaluate:(f,d)=>f(d),screenshot:async ()=>{
+            count++;
+            if(event==="resize")Object.defineProperty(window,"innerWidth",{value:innerWidth-40});
+        }};
+        const extract="""
+        + (ROOT / "page.js").read_text("utf8")
+        + ";\n"
+        + (ROOT / "ego_capture.js").read_text("utf8")
+        + """
+        const guard=async()=>{if(count && event==="takeover")throw Error("ownership changed")};
+        try{return [(await sampleJob({},page,"capture",args,extract,guard)).status,count]}
+        catch(e){return [e.message,count]}
+    }"""
+    )
+    with pw.sync_playwright() as runtime:
+        browser = runtime.chromium.launch(headless=True, channel="chrome")
+        try:
+            page = browser.new_page()
+            page.set_content(HTML)
+            args = query("工业机器人编程", 101280600, {})
+            args.update(
+                job="https://www.zhipin.com/job_detail/alpha.html", base="fixture"
+            )
+            assert page.evaluate(script, {"args": args, "event": event}) == [
+                "changed" if event == "resize" else "ownership changed",
+                1,
+            ]
+        finally:
+            browser.close()
+
+
 def test_rendered_preview_and_real_ocr(tmp_path):
     pw = pytest.importorskip("playwright.sync_api")
     script = (
@@ -116,8 +174,24 @@ def test_rendered_preview_and_real_ocr(tmp_path):
                 "工业机器人编程", 101280600, {"industry": "100609,101001,101101"}
             )
             check_page_result("search", match, call("search", match, budget), budget)
+            page.evaluate(
+                "document.querySelector('.job-sec-text').textContent='具备车载网络安全验证经验'"
+            )
+            assert (
+                page.evaluate((ROOT / "page.js").read_text("utf8"), {"mode": "status"})
+                == "ok"
+            )
             page.evaluate("document.body.prepend('安全验证')")
-            assert call("search", args, budget)["status"] == "blocked"
+            blocked = call("search", args, budget)
+            assert blocked["status"] == "blocked"
+            assert blocked["block_reason"] == "verification_text"
+            assert blocked["signal_location"] == "page_or_dialog"
+            page.evaluate("document.body.prepend('账号受限')")
+            assert call("search", args, budget)["block_reason"] == "restriction_text"
+            page.set_content('<div class="captcha-box">验证</div>')
+            assert call("search", args, budget)["block_reason"] == "verification_element"
+            page.evaluate("document.body.prepend('操作频繁')")
+            assert call("search", args, budget)["block_reason"] == "frequency_text"
         finally:
             browser.close()
             session.close()

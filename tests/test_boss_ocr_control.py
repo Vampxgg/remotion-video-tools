@@ -356,3 +356,28 @@ def test_browser_rebuild_and_finish(panel, monkeypatch):
         assert not (manager.root / "PAUSED").exists()
         assert list(manager.root.glob("archive/*/PAUSED"))
         browser.close()
+
+def test_structured_field_recovery(panel):
+    _, manager=panel
+    bound(manager.root)
+    flag=manager.root/"PAUSED"
+    detail=dict(error_code="paused",failure_stage="capture.evidence",operation_id="old",occurred_at=1,elapsed_ms=2,message="同岗字段发生变化 title")
+    flag.write_text(json.dumps(detail))
+    assert manager.recoverable()
+    flag.write_text(json.dumps(dict(detail,message="列表与详情 ID 不匹配")))
+    assert not manager.recoverable()
+
+def test_failed_verification_preserves_structured_pause(panel,monkeypatch):
+    api,manager=panel
+    bound(manager.root)
+    (manager.root/"desktop.json").unlink()
+    flag=manager.root/"PAUSED"
+    initial=json.dumps(dict(error_code="paused",failure_stage="capture.evidence",operation_id="old",occurred_at=1,elapsed_ms=2,message="同岗字段发生变化 title"))
+    flag.write_text(initial)
+    monkeypatch.setattr(control,"provision",lambda *a,**kw:"ok")
+    monkeypatch.setattr(manager,"start",lambda:None)
+    def fail():
+        raise Halt("模拟验证失败")
+    monkeypatch.setattr(control,"verify",fail)
+    assert submit(api,"finish",confirm=True).status_code==409
+    assert flag.read_text()==initial

@@ -107,6 +107,7 @@ class Collector:
         start_page,
         page_size,
         filters,
+        boss_seen: list[str] | None = None,
     ):
         combos = list(product(keywords, city_codes))
         if include_description and len(combos) > DETAIL_CAP:
@@ -130,6 +131,24 @@ class Collector:
                 budget.operation_id,
                 [b["industry"] for b in batches],
                 DETAIL_CAP,
+            )
+        if boss_seen is not None:
+            if (
+                len(combos) != 1
+                or len(batches) != 1
+                or not include_description
+                or max_pages != 1
+            ):
+                raise Halt("动态续采仅支持单个搜索范围", "invalid_parameter")
+            return self._rolling(
+                searches[0][0],
+                filters,
+                combos[0],
+                start_page,
+                min(limit, DETAIL_CAP),
+                set(boss_seen),
+                include_raw,
+                budget,
             )
         jobs = []
         pages = 0
@@ -195,6 +214,137 @@ class Collector:
                 "has_more": more,
                 "total_count": None,
                 "res_count": None,
+            },
+        }
+
+    def _rolling(self, args, filters, combo, page, width, seen, raw, budget):
+        # One stable pass over the current ordering. Never derive offsets from returned jobs.
+        self.session.verify(budget)
+        prior = []
+        pending_tail = False
+        selected = []
+        for _ in range(8):
+            budget.remaining()
+            try:
+                data = self.session.search(
+                    dict(args, advance=prior) if prior else args, budget
+                )
+            except Halt as exc:
+                if (
+                    exc.code != "boss_page_invalid"
+                    or budget.diagnostic.get("page_state") != "growth_unconfirmed"
+                    or not prior
+                    or not selected
+                    or width <= 1
+                ):
+                    raise
+                # Keep one slot open until the tail can be verified. Detail capture
+                # rechecks each candidate against the live page before it can be saved.
+                selected = selected[: width - 1]
+                pending_tail = True
+                break
+            cards = data["cards"]
+            if data.get("page") not in (None, 1) or bool(cards) == bool(data["empty"]):
+                raise Halt("无法确认列表或空结果")
+            links = list(
+                dict.fromkeys(
+                    c["url"] for c in cards if key(c.get("url")) and c.get("title")
+                )
+            )
+            if prior and (
+                links[: len(prior)] != prior
+                or len(links) == len(prior)
+                and data["more"] is not False
+            ):
+                raise Halt("列表追加时顺序或边界不稳定")
+            selected = []
+            unique = set(seen)
+            for index, card in enumerate(cards[:48]):
+                jid = key(card.get("url"))
+                if jid and jid in unique:
+                    continue
+                if jid:
+                    unique.add(jid)
+                selected.append((index, jid, card))
+            ended = data["empty"] or data["more"] is False
+            capped = len(cards) >= 48 and (len(cards) > 48 or not ended)
+            if (
+                ended
+                or capped
+                or len(selected) > width
+                or (len(selected) == width and data["more"] is True)
+                or any(not v[1] for v in selected)
+            ):
+                break
+            if not links:
+                raise Halt("无法确认列表增长或结束")
+            prior = links
+        else:
+            raise Halt("列表追加超过本次核验预算")
+        jobs, notes, slots, positions = [], [], [], []
+        if pending_tail:
+            notes.append("列表末尾尚未确认，仅保存已核验岗位")
+        mismatches = 0
+        for index, jid, card in selected[:width]:
+            positions.append(index)
+            slots.append(jid)
+            if not jid:
+                notes.append(f"位置 {index + 1} 身份未确定")
+                continue
+            try:
+                check_fields(card, args["city"], filters, allow_missing=True)
+                row = self._verified_row(None, card, args, filters, budget)
+                if row is None:
+                    raise CaptureRejected("OCR 核验未通过")
+                jobs.append(flat_job(row, *combo, page, raw))
+                mismatches = 0
+            except (UnconfirmedFilter, CaptureRejected) as exc:
+                if str(exc) in {"列表与详情 ID 不匹配", "详情与候选岗位不一致"}:
+                    mismatches += 1
+                    if mismatches >= 3:
+                        raise Halt("多个岗位身份核验失败", "paused") from exc
+                else:
+                    mismatches = 0
+                notes.append(f"位置 {index + 1} {exc}")
+                logger.warning(
+                    "operation_id=%s job=%s candidate=%s rejected=%s",
+                    budget.operation_id,
+                    jid,
+                    index + 1,
+                    exc,
+                )
+            except Halt as exc:
+                if exc.code != "boss_page_invalid":
+                    raise
+                slots[-1] = None
+                notes.append(str(exc))
+                break
+        bounded = capped and len(selected) <= width
+        complete = not pending_tail and None not in slots and (bool(jobs) or not slots)
+        more = (
+            (len(selected) > width or not ended) if complete and not bounded else None
+        )
+        return {
+            "jobs": jobs,
+            "warnings": notes,
+            "summary": {
+                "combinations": 1,
+                "mode": "ocr",
+                "start_page": page,
+                "page_size": width,
+                "total_jobs": len(jobs),
+                "pages_fetched": int(complete),
+                "has_more": more,
+                "next_page": page + 1 if complete else None,
+                "boss_batch": {
+                    "version": 1,
+                    "complete": complete,
+                    "slots": slots,
+                    "positions": positions,
+                    "bounded": bounded,
+                    "page": page,
+                    "scanned": min(48, len(cards)),
+                },
             },
         }
 
@@ -312,8 +462,14 @@ class Collector:
         return [job for _, job in sorted(jobs)], max(1, ceil(size / width)), more, notes
 
     def _verified_row(self, scope, card, args, filters, budget):
-        k = (scope, card["url"], card["title"], card.get("company"), card.get("salary"))
-        row = self.rows.get(k)
+        k = (
+            scope,
+            card["url"],
+            card.get("title"),
+            card.get("company"),
+            card.get("salary"),
+        )
+        row = self.rows.get(k) if scope is not None else None
         if row is None:
             budget.wait(self.next_detail - time.monotonic())
             self.next_detail = time.monotonic() + self.interval
@@ -321,5 +477,6 @@ class Collector:
             if issues:
                 return None
             check_fields(row, args["city"], filters)
-            self.rows.put(k, row)
+            if scope is not None:
+                self.rows.put(k, row)
         return row

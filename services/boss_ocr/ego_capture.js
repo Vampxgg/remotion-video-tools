@@ -1,14 +1,15 @@
 // S2: only rendered cards, public links and the visible job panel.
-async function sampleJob(task, page, op, args, extract) {
+async function sampleJob(task, page, op, args, extract, guard=async()=>{}) {
     const diagnostic={};
-    const result=await collectJob(task,page,op,args,extract,diagnostic);
+    const result=await collectJob(task,page,op,args,extract,diagnostic,guard);
     if(result.status==='blocked'){
         result.block_reason=diagnostic.reason||'visible_warning';
         result.signal_location=diagnostic.location||'resource_status';
+        result.challenge_page=diagnostic.page;
     }
     return result;
 }
-async function collectJob(task,page,op,args,extract,diagnostic) {
+async function collectJob(task,page,op,args,extract,diagnostic,guard) {
     const origin='https://www.zhipin.com';
     // Observer only. Do not return URLs, parameters, request data or response contents.
     const traffic=async p=>{
@@ -21,6 +22,8 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         if(sample.limited)diagnostic.reason='http_'+sample.codes.join('_');
         return sample;
     };
+    await guard();
+    const viewport=p=>p.evaluate(()=>[innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY]);
     const before=await traffic(page);
     if(before.limited)return {status:'blocked'};
     const measure=async p=>{
@@ -35,9 +38,11 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         await p.waitForFunction(n=>document.body?.innerText.length!==n, current,{timeout:ms,polling:70}).catch(()=>false);
     };
     async function status(p) {
+        await guard(false);
         if(!/^https:\/\/(www\.)?zhipin\.com\//.test(await p.url()))return 'off_site';
         const state=await p.evaluate(extract,{mode:'status'});
         if(state==='blocked'){
+            diagnostic.page=p.label;
             diagnostic.reason=await p.evaluate(extract,{mode:'block_reason'});
             diagnostic.location=await p.evaluate(extract,{mode:'block_location'});
         }
@@ -45,14 +50,19 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         return state;
     }
     async function ready(p) {
-        for(let i=0;i<12;i++){
+        // Navigation can render results well before the account header.
+        const deadline=Date.now()+7500;
+        for(let i=0;i<32 && Date.now()<deadline;i++){
             const s=await status(p);
             if(s!=='unknown')return s;
-            await changed(p,180);
+            if(!p.waitForFunction)break;
+            await p.waitForFunction(()=>[...document.querySelectorAll(
+                '.user-nav .nav-figure,.user-nav .user-info,.user-nav .avatar,.login-dialog,.captcha-box,.user-nav .btn-login'
+            )].some(e=>e.getClientRects().length),undefined,{timeout:350,polling:100}).catch(()=>false);
         }
         return 'unknown';
     }
-    const initial=await status(page);
+    const initial=await ready(page);
     if(initial!=='ok')return {status:initial};
     const dest=new URL(args.url);
     if(dest.origin!==origin||dest.pathname!=='/web/geek/jobs'||dest.username||dest.password)throw Error('invalid search');
@@ -68,6 +78,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         return params(u)===params(dest);
     };
     if(op==='search'&&!args.advance){
+        await guard();
         if(!sameSearch(await page.url()))await page.goto(dest.href,{waitUntil:'domcontentloaded',timeout:15000});
         const state=await ready(page);
         if(state!=='ok')return {status:state};
@@ -109,7 +120,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         return {status:await status(page)};
     }
     if(op==='search'){
-        let last='';
+        let last='', repeats=0;
         const prior=args.advance||[];
         const ids=cards=>[...new Set(cards.filter(c=>validJob(c.url)&&c.title).map(c=>c.url))];
         const extendsPrior=links=>prior.every((u,i)=>u===links[i]);
@@ -121,6 +132,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
             if(current.length===prior.length&&!await ended()){
                 const state=await status(page);
                 if(state!=='ok')return {status:state};
+                await guard();
                 const moved=await page.evaluate(url=>{
                     const links=[...document.querySelectorAll('.job-list-container .job-card-box a[href*="/job_detail/"]')].filter(e=>e.getClientRects().length);
                     const tail=links.at(-1);
@@ -135,12 +147,14 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
             const s=await status(page);
             if(s!=='ok')return {status:s};
             const list=await page.evaluate(extract,{mode:'list'});
-            const stamp=JSON.stringify(list);
+            const stamp=JSON.stringify([list.cards.map(c=>[c.url,c.title]),list.page,list.empty,list.more]);
             const links=ids(list.cards);
             if(prior.length && links.length && !extendsPrior(links))return {status:'reordered'};
             const hasJobs=links.length>0;
             const empty=list.empty&&!list.cards.length;
-            if(stamp===last && (hasJobs||empty)){
+            repeats=stamp===last?repeats+1:0;
+            const hole=list.cards.some(c=>!validJob(c.url)||!c.title);
+            if(repeats>=(hole?2:1) && (hasJobs||empty)){
                 if(hasJobs && list.empty)return {status:'unstable'};
                 if(await page.url()!==actual.href)return {status:'scope'};
                 if(await ended())list.more=false;
@@ -177,7 +191,9 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
     if(args.detail){
         const st=await status(page);
         if(st!=='ok')return {status:st};
+        await guard();
         p=await task.newPage();
+        await guard();
         await p.goto(args.job,{waitUntil:'domcontentloaded',timeout:14000});
         const state=await ready(p);
         if(state!=='ok')return {status:state};
@@ -185,6 +201,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         const current=await page.evaluate(extract,{mode});
         if(current?.url!==args.job){
             priorBody=bodyKey(current?.jd);
+            await guard();
             const click=await page.evaluate(url=>{
                 const a=[...document.querySelectorAll('a[href*="/job_detail/"]')].find(e=>e.getClientRects().length&&e.origin+e.pathname===url&&e.closest('.job-card-wrapper,.job-card-box,.job-list-item'));
                 const node=a?.closest('.job-card-wrapper,.job-card-box,.job-list-item')?.querySelector('.job-info,.job-area');
@@ -198,6 +215,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
             const st=await status(page);
             if(st!=='ok')return {status:st};
             // Click a verified non-interactive area of the job card, never a contact button.
+            await guard();
             const clicked=await page.evaluate(({x,y,url})=>{
                 const target=document.elementFromPoint(x,y);
                 const box=target?.closest('.job-card-wrapper,.job-card-box,.job-list-item');
@@ -228,6 +246,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
             if(retry){
                 const beforeReload=await good();
                 if(beforeReload!=='ok')return {status:beforeReload};
+                await guard();
                 await p.click('.job-detail-container .data-fresh-btn',{timeout:4000});
                 reloaded=true;
                 previous='';
@@ -243,7 +262,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
     }
     if(reloaded&&!row)return {status:'load_failed',reloaded:true};
     if(!row||row.clipped||/(?:…|\.\.\.|展开全部|查看更多)$/.test(row.jd)){
-        if(args.detail)await p.close();
+        if(args.detail){await guard();await p.close();}
         return {status:args.detail?'incomplete':'no_preview'};
     }
     const headers=[];
@@ -251,6 +270,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
     for(const field of ['title','salary']){
         const state=await good();
         if(state!=='ok')return {status:state};
+        await guard();
         const box=await p.evaluate(({mode,selector,value})=>{
             const root=mode==='detail'?document:document.querySelector('.job-detail-box,.job-detail-container,.job-info-right,.job-detail-panel');
             const el=[...(root?.querySelectorAll(selector)||[])].find(n=>n.getClientRects().length&&n.innerText.trim()===value);
@@ -258,12 +278,17 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
             el.scrollIntoView({block:'center',behavior:'instant'});
             const r=el.getBoundingClientRect();
             if (r.x<1||r.y<1||r.right>=innerWidth-2||r.bottom>=innerHeight-2||!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return null;
-            return {x:Math.floor(r.x+scrollX),y:Math.floor(r.y+scrollY),width:Math.ceil(r.width),height:Math.ceil(r.height),truncated:getComputedStyle(el).textOverflow==='ellipsis'&&el.scrollWidth>el.clientWidth+1};
+            return {layout:[innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY],x:Math.floor(r.x+scrollX),y:Math.floor(r.y+scrollY),width:Math.ceil(r.width),height:Math.ceil(r.height),truncated:getComputedStyle(el).textOverflow==='ellipsis'&&el.scrollWidth>el.clientWidth+1};
         },{mode,selector:row.areas[field],value:row[field]});
         if(box){
             if(field==='title')titleClipped=box.truncated;
             delete box.truncated;
+            await guard();
+            const layout=box.layout;
+            delete box.layout;
+            if(JSON.stringify(layout)!==JSON.stringify(await viewport(p)))return {status:'changed'};
             await p.screenshot({path:args.base+'-'+field+'.png',clip:box,scale:'css'});
+            if(JSON.stringify(layout)!==JSON.stringify(await viewport(p)))return {status:'changed'};
             headers.push(field);
         }
     }
@@ -273,12 +298,13 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         if(st!=='ok')return {status:st};
         const last=frames.at(-1);
         const offset=last?last.offset+last.height-64:0;
+        await guard();
         const box=await p.evaluate(({mode,offset,selector})=>{
             const root=mode==='detail'?document:document.querySelector('.job-detail-box,.job-detail-container,.job-info-right,.job-detail-panel');
             const jd=[...(root?.querySelectorAll(selector)||[])].find(n=>n.getClientRects().length);
             if(!jd)return null;
             if(!jd.closest('.job-detail-container'))jd.scrollIntoView({block:'start',behavior:'instant'});
-            // Narrow, minimized windows may clip the right part of an otherwise valid JD.
+            // Narrow viewports may clip the right part of an otherwise valid JD.
             const bounds=jd.getBoundingClientRect();
             const right=document.documentElement.clientWidth;
             if(bounds.right>right-2||bounds.left<0)
@@ -299,7 +325,7 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
             for(const k of [.1,.5,.9]){
                 if(!jd.contains(document.elementFromPoint(x+k*width,y+1))||!jd.contains(document.elementFromPoint(x+k*width,y+height-1)))return null;
             }
-            return {x:x+scrollX,y:y+scrollY,width,height,offset,total:Math.round(r.height)};
+            return {layout:[innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY],x:x+scrollX,y:y+scrollY,width,height,offset,total:Math.round(r.height)};
         },{mode,selector:row.areas.jd,offset});
         if(!box || box.total>30000 || (last && box.total!==last.total))break;
         const healthy=await good();
@@ -307,16 +333,22 @@ async function collectJob(task,page,op,args,extract,diagnostic) {
         const before=await p.evaluate(extract,{mode});
         if(JSON.stringify(before)!==JSON.stringify(row))return {status:'changed'};
         const {x,y,width,height}=box;
+        await guard();
+        const layout=box.layout;
+        delete box.layout;
+        if(JSON.stringify(layout)!==JSON.stringify(await viewport(p)))return {status:'changed'};
         await p.screenshot({path:args.base+'-'+i+'.png',clip:{x,y,width,height},scale:'css'});
+        if(JSON.stringify(layout)!==JSON.stringify(await viewport(p)))return {status:'changed'};
         frames.push(box);
         if(offset+height>=box.total || height<=64)break;
     }
+    await guard();
     const final=await good();
     if(final!=='ok')return {status:final};
     const after=await p.evaluate(extract,{mode});
     const observed=await measure(p);
     if(observed.limited)return {status:'blocked'};
-    if(args.detail)await p.close();
+    if(args.detail){await guard();await p.close();}
     if(JSON.stringify(after)!==JSON.stringify(row))return {status:'changed'};
     const last=frames.at(-1);
     if(!last||last.offset+last.height!==last.total)return {status:'incomplete'};

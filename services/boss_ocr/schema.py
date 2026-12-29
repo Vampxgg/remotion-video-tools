@@ -14,7 +14,11 @@ class WindowSnapshot(TypedDict, total=False):
 
 
 class PauseDetail(BaseModel):
-    error_code: Literal["paused", "login_required", "account_restricted"]
+    error_code: Literal[
+        "paused", "login_required", "account_restricted", "security_verification"
+    ]
+    binding_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    challenge_page: str | None = Field(default=None, pattern=r"^p[1-9][0-9]*$")
     message: str = Field(min_length=1, max_length=300)
     failure_stage: str = Field(max_length=64)
     operation_id: str = Field(max_length=64)
@@ -29,7 +33,7 @@ class Halt(RuntimeError):
 
 
 class CaptureRejected(Halt):
-    """Bad visual evidence for one candidate. Never used for identity or session failures."""
+    """Reject one unverified candidate. Session failures must propagate as Halt."""
 
 
 def key(url):

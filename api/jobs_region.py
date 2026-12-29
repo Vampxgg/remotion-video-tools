@@ -263,6 +263,21 @@ class QuerySpec(BaseModel):
 
 
 class CollectionOptions(BaseModel):
+    boss_seen: Optional[List[str]] = Field(
+        None,
+        max_length=48,
+        description="BOSS OCR 单范围详情续采，本轮已处理的岗位 ID。首批传空数组，省略则使用兼容分页。",
+    )
+
+    @field_validator("boss_seen")
+    @classmethod
+    def validate_seen(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is not None and any(
+            not re.fullmatch(r"[a-zA-Z0-9_~-]{1,100}", item) for item in value
+        ):
+            raise ValueError("岗位 ID 无效")
+        return value
+
     max_pages_per_source: int = Field(
         1,
         ge=1,
@@ -276,7 +291,7 @@ class CollectionOptions(BaseModel):
     start_page: int = Field(
         1,
         ge=1,
-        description="翻页游标起始页（BOSS 与智联均生效）；配合响应里的 next_page/has_more 多轮累积",
+        description="起始页，从 1 开始。传入 boss_seen 时表示逻辑批次，按已处理的岗位 ID 选择候选。",
     )
     detail_level: DetailLevel = Field(
         DetailLevel.SUMMARY,
@@ -351,6 +366,7 @@ class RegionJobSearchPayload(BaseModel):
 
 
 class SourceRunResult(BaseModel):
+    boss_batch: Optional[Dict[str, Any]] = None
     source: SourceName
     ok: bool
     jobs: List[Dict[str, Any]] = Field(default_factory=list)
@@ -871,6 +887,7 @@ async def _run_boss_via_service(payload: RegionJobSearchPayload) -> SourceRunRes
         blocked_until=status.get("blocked_until"),
         retryable=bool(status.get("retryable", True)),
         total=status.get("total"),
+        boss_batch=status.get("boss_batch"),
         has_more=status.get("has_more"),
         next_page=status.get("next_page"),
         worker_id=status.get("worker_id"),
@@ -977,6 +994,7 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
                 payload.collection.start_page,
                 boss_page_size,
                 boss_filters or None,
+                **({"boss_seen":payload.collection.boss_seen} if local_backend.get() is not None and payload.collection.boss_seen is not None else {}),
                 **({"timeout_seconds": payload.collection.timeout_seconds} if local_backend.get() is not None else {}),
             ),
             timeout=payload.collection.timeout_seconds,
@@ -1026,7 +1044,8 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
             region_code=city_code,
             warnings=warnings,
             total=int(total_val) if total_val is not None else None,
-            has_more=bool(summary.get("has_more")),
+            boss_batch=summary.get("boss_batch"),
+            has_more=summary.get("has_more"),
             next_page=summary.get("next_page"),
             worker_id=summary.get("worker_id"),
             worker_status=summary.get("worker_status"),
@@ -1494,6 +1513,7 @@ def _build_source_status(
             "retryable": result.retryable,
             # 翻页游标（当前仅 BOSS 提供）：
             "total": result.total,
+            **({"boss_batch": result.boss_batch} if result.boss_batch is not None else {}),
             "has_more": result.has_more,
             "next_page": result.next_page,
             # BOSS worker pool 观测字段（向后兼容扩展）：

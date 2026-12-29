@@ -10,7 +10,7 @@ from PIL import Image, ImageChops, ImageOps, ImageStat
 
 from .ego_lines import verified_lines
 from .ocr import compact, recognize, reconcile
-from .schema import CaptureRejected, Halt, key, salary
+from .schema import CaptureRejected, key, salary
 
 
 def digest(data):
@@ -67,7 +67,7 @@ def evidence(card, result, base):
     row = result["row"]
     jid = key(card.get("url"))
     if not jid or any(key(r.get("url")) != jid for r in [row, result["card"]]):
-        raise Halt("列表与详情 ID 不匹配", "paused")
+        raise CaptureRejected("列表与详情 ID 不匹配")
     for f in (
         "title",
         "salary",
@@ -81,7 +81,8 @@ def evidence(card, result, base):
         if f == "salary":
             vals = {v for v in vals if not re.search(r"[\ue000-\uf8ff]", v)}
         if len(vals) > 1:
-            raise Halt("同岗字段发生变化 " + f, "paused")
+            evidence_text=" / ".join(compact(x.get(f) or "")[:40] for x in (card,result["card"],row)) if f=="title" else ""
+            raise CaptureRejected(f"同岗字段发生变化 {f} {evidence_text}")
     if not row.get("title") or not row.get("jd") or row.get("clipped"):
         raise CaptureRejected("标题或正文缺失")
     shots = {"jd": merge_segments(base, result["frames"])}
