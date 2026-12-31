@@ -33,6 +33,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from utils import region_map
 from utils.logger import setup_module_logger
 from utils.settings import settings as _settings
 from utils.filter_errors import InvalidIndustryFilter
@@ -148,39 +149,15 @@ def field_name(dim: str) -> Optional[str]:
 
 
 def _district_options(city: Optional[str]) -> Dict[str, str]:
-    """返回用于 district 维度映射的 {区县名: 智联区县码} 表。
-
-    有 city 上下文时优先取该城市的区县表（by_city，消歧重名区县如朝阳区/新华区）；
-    无 city 或该城市缺失时回退扁平 options（重名取首个，宽松兜底）。
-
-    城市名归一化顺序（与上层可能传入的多种形式对齐）：
-    1) 原名直接命中 by_city；
-    2) city_aliases 别名（民族自治州/地区全称 → 智联简称，如「延边朝鲜族自治州」→「延边」，
-       数据驱动、避免脆弱的民族词正则）；
-    3) 去尾缀（市/地区/盟/自治州/特别行政区）后再命中。
-    """
+    """指定城市时禁止退回全国扁平表，避免重名区县串城。"""
     info = _load().get("district") or {}
-    by_city: Dict[str, Dict[str, str]] = info.get("by_city") or {}
-    flat: Dict[str, str] = info.get("options") or {}
-    aliases: Dict[str, str] = info.get("city_aliases") or {}
-    if city:
-        raw = (city or "").strip()
-        # 1) 原名
-        if raw in by_city:
-            return by_city[raw]
-        # 2) 别名（全称 -> 简称）
-        alias = aliases.get(raw)
-        if alias and alias in by_city:
-            return by_city[alias]
-        # 3) 去尾缀
-        name = raw
-        for suf in ("特别行政区", "自治州", "地区", "盟", "市"):
-            if name.endswith(suf) and len(name) > len(suf):
-                name = name[: -len(suf)]
-                break
-        if name in by_city:
-            return by_city[name]
-    return flat
+    if not city:
+        return info.get("options") or {}
+    by_city = info.get("by_city") or {}
+    options = region_map.district_options(city, "zhilian", by_city)
+    # 兼容尚未重建地区字典的部署。
+    alias = (info.get("city_aliases") or {}).get(city.strip())
+    return options or by_city.get(alias, {})
 
 
 def _map_single(dim: str, token: str, options: Dict[str, str]) -> Optional[str]:

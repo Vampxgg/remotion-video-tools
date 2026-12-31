@@ -13,6 +13,7 @@ def query(word, code, filters):
     params = dict(filters, city=code, query=word, page=1)
     return {
         "city": city,
+        "city_labels": region_map.city_labels(city),
         "word": word,
         "url": "https://www.zhipin.com/web/geek/jobs?" + urlencode(params),
         "filters": {LABELS[k]: len(v.split(",")) for k, v in filters.items()},
@@ -27,7 +28,7 @@ class UnconfirmedFilter(Halt):
 
 
 def check_fields(row, city, filters, *, allow_missing=False):
-    if (row.get("city") or "").removesuffix("市") != city:
+    if (row.get("city") or "").strip() not in region_map.city_labels(city):
         raise Halt("岗位城市与搜索条件不符")
     for dim, field in (
         ("education", "degree"),

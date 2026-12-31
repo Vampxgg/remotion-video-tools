@@ -590,3 +590,161 @@ def test_region_search_filters_endpoint(client):
     # 常规维度有可选标签
     assert len(dims["education"]["options"]) > 0
 
+
+
+def _run_region(client, monkeypatch, region, *, district=None, boss_jobs=None, zhi_jobs=None):
+    boss = _FakeBossClient(jobs=boss_jobs)
+    zhi = _FakeZhilianClient(jobs=zhi_jobs)
+    monkeypatch.setattr(jobs_region, "_boss_client", boss)
+    monkeypatch.setattr(jobs_region, "get_zhilian_client", lambda: zhi)
+    payload = _payload(region=region, query={"keywords": ["化验员"], "filters": {"district": district}})
+    body = client.post("/api/jobs/region-search", json=payload).json()
+    return body, boss, zhi
+
+
+def test_xinjiang_aliases_and_native_district_filters(client, monkeypatch):
+    for name in ("昌吉", "昌吉回族自治州"):
+        body, boss, zhi = _run_region(client, monkeypatch, {"city": name, "province": "新疆"}, district="阜康市")
+        assert body["code"] == 200
+        assert boss.calls[0][0][1] == [101130300]
+        assert boss.calls[0][0][8]["multiBusinessDistrict"] == "652302"
+        assert zhi.calls[0][1]["city_id_overrides"] == {name: "894"}
+        assert zhi.calls[0][1]["filters"]["S_SOU_WORK_CITY"] == "5219"
+
+
+def test_explicit_codes_control_district_scope_and_warnings(client, monkeypatch):
+    region = {"city": "深圳", "platform_hints": {"boss_city_code": 101130300, "zhilian_city_id": "894"}}
+    body, boss, zhi = _run_region(client, monkeypatch, region, district="昌吉市")
+    status = body["data"]["source_status"]
+    assert all(s["ok"] and any("编码" in w for w in s["warnings"]) for s in status.values())
+    assert boss.calls[0][0][8]["multiBusinessDistrict"] == "652301"
+    assert zhi.calls[0][1]["filters"]["S_SOU_WORK_CITY"] == "5218"
+    assert body["data"]["request"]["region"]["city"] == "深圳"
+
+
+def test_baiyang_dual_platform_codes(client, monkeypatch):
+    body, boss, zhi = _run_region(client, monkeypatch, {"province": "新疆", "city": "白杨市"})
+    assert body["code"] == 200
+    assert boss.calls[0][0][1] == [101132700]
+    assert zhi.calls[0][1]["city_id_overrides"] == {"白杨市": "659012"}
+
+
+@pytest.mark.parametrize("district,boss_code,zhi_code", [
+    ("城口县", "500229", "2346"),
+    ("丰都县", "500230", "2342"),
+    ("垫江县", "500231", "2341"),
+    ("忠县", "500233", "2337"),
+    ("云阳县", "500235", "2339"),
+    ("奉节县", "500236", "2343"),
+    ("巫山县", "500237", "2344"),
+    ("巫溪县", "500238", "2345"),
+    ("石柱土家族自治县", "500240", "2433"),
+    ("秀山土家族苗族自治县", "500241", "2434"),
+    ("酉阳土家族苗族自治县", "500242", "2435"),
+    ("彭水苗族土家族自治县", "500243", "2436"),
+])
+def test_chongqing_county_filters(client, monkeypatch, district, boss_code, zhi_code):
+    body, boss, zhi = _run_region(client, monkeypatch, {"city": "重庆市"}, district=district)
+    assert body["code"] == 200
+    assert boss.calls[0][0][1] == [101040100]
+    assert boss.calls[0][0][8]["multiBusinessDistrict"] == boss_code
+    assert zhi.calls[0][1]["filters"]["S_SOU_WORK_CITY"] == zhi_code
+
+
+@pytest.mark.parametrize("city,ok,failed", [
+    ("东沙群岛", "boss_zhipin", "zhilian"),
+    ("雄安新区", "zhilian", "boss_zhipin"),
+])
+def test_one_platform_can_search_independently(client, monkeypatch, city, ok, failed):
+    body, boss, zhi = _run_region(client, monkeypatch, {"city": city})
+    assert body["code"] == 200
+    status = body["data"]["source_status"]
+    assert status[ok]["ok"] and not status[failed]["ok"]
+    assert status[failed]["retryable"] is False
+    assert bool(boss.calls) == (ok == "boss_zhipin")
+    assert bool(zhi.calls) == (ok == "zhilian")
+
+
+@pytest.mark.parametrize("region,district", [
+    ({"city": "昌吉", "province": "甘肃"}, None),
+    ({"city": "昌吉"}, "朝阳区"),
+    ({"city": "成都"}, "奉节县"),
+    ({"city": "昌吉"}, "天山区,阜康市"),
+])
+def test_invalid_scope_never_scrapes(client, monkeypatch, region, district):
+    body, boss, zhi = _run_region(client, monkeypatch, region, district=district)
+    assert body["code"] == 409
+    assert not boss.calls and not zhi.calls
+
+
+def test_work_location_never_inherits_query(client, monkeypatch):
+    region = {"city": "乌鲁木齐", "province": "新疆", "district": "天山区"}
+    body, _, _ = _run_region(
+        client, monkeypatch, region,
+        boss_jobs=[_boss_job(), {**_boss_job(), "city": None, "encrypt_job_id": "missing"}],
+        zhi_jobs=[
+            {**_zhilian_job(), "province": "乌鲁木齐", "address": "昌吉回族自治州·阜康市"},
+            {**_zhilian_job(), "positionNumber": "zl-2", "address": "未知地点 某街道"},
+            {**_zhilian_job(), "positionNumber": "zl-3", "address": "厦门 思明 莲前"},
+        ],
+    )
+    data = body["data"]
+    assert data["request"]["region"]["district"] == "天山区"
+    places = {j["source_job_id"]: j["location"] for j in data["jobs"]}
+    assert (places["boss-1"]["city"], places["boss-1"]["province"]) == ("深圳", "广东")
+    assert places["zl-1"]["city"] == "昌吉" and places["zl-1"]["district"] == "阜康市"
+    assert places["zl-3"]["district"] == "思明区" and places["zl-3"]["business_district"] == "莲前"
+    for key in ("missing", "zl-2"):
+        assert all(places[key][field] is None for field in ("province", "city", "district"))
+    assert places["zl-2"]["address"] == "未知地点 某街道"
+
+
+def test_weak_dedup_matches_aliases_but_separates_districts_and_unknowns():
+    jobs = [
+        {"job_id": str(i), "job_name": "化验员", "company": {"name": "同一公司"},
+         "salary": {"text": "5K"}, "location": {"city": city, "district": district}}
+        for i, (city, district) in enumerate([
+            ("昌吉", "昌吉市"), ("昌吉回族自治州", "昌吉市"), ("昌吉", "阜康市"),
+            (None, None), (None, None),
+        ])
+    ]
+    assert [j["job_id"] for j in jobs_region._deduplicate_jobs(jobs + [jobs[0]])] == ["0", "2", "3", "4"]
+
+
+@pytest.mark.parametrize("address,expected", [
+    ("昌吉 ", ("昌吉", None, None)),
+    ("昌吉 吉木萨尔县 五彩湾工业园区", ("昌吉", "吉木萨尔县", "五彩湾工业园区")),
+    ("阿克苏 库车市", ("阿克苏", "库车市", None)),
+    ("新疆 哈密 伊吾县 淖毛湖镇", ("哈密", "伊吾县", "淖毛湖镇")),
+    ("石河子市 东城街道", ("石河子市", None, None)),
+    ("昌吉 昌吉高新区", ("昌吉", None, None)),
+    ("朝阳区", ("北京", "朝阳区", None)),
+    ("长春 朝阳区", ("长春", "朝阳区", None)),
+    ("昌吉市", (None, None, None)),
+    ("甘肃 昌吉", (None, None, None)),
+])
+def test_address_parsing(address, expected):
+    assert jobs_region._split_zhilian_address(address) == expected
+
+
+def test_unknown_explicit_codes_are_preserved(client, monkeypatch):
+    hints = {"zhilian_city_id": "98765432", "boss_city_code": 123456789}
+    body, boss, zhi = _run_region(client, monkeypatch, {"city": "新地区", "platform_hints": hints})
+    assert body["code"] == 200
+    assert boss.calls[0][0][1] == [123456789]
+    assert zhi.calls[0][1]["city_id_overrides"] == {"新地区": "98765432"}
+
+
+@pytest.mark.parametrize("resolved,ok", [("890", False), (None, False), ("999999", True)])
+def test_dynamic_lookup_rejects_known_wrong_city(client, monkeypatch, resolved, ok):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    zhi = _FakeZhilianClient()
+    zhi._city = SimpleNamespace(resolve=AsyncMock(return_value=resolved))
+    monkeypatch.setattr(jobs_region, "get_zhilian_client", lambda: zhi)
+    payload = _payload(region={"city": "新地区"}, sources=["zhilian"])
+    body = client.post("/api/jobs/region-search", json=payload).json()
+    assert body["data"]["source_status"]["zhilian"]["ok"] == ok
+    assert bool(zhi.calls) == ok
+    zhi._city.resolve.assert_awaited_once_with("新地区")

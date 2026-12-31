@@ -96,7 +96,7 @@ async function collectJob(task,page,op,args,extract,diagnostic,guard) {
     for(let i=0;i<16;i++){
     const st=await status(page);
     if(st!=='ok') return {status:st};
-    scope=await page.evaluate(({city,word})=>{
+    scope=await page.evaluate(({city,city_labels,word})=>{
         const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
         const edits=[...document.querySelectorAll('input')].filter(visible);
         const top=(document.querySelector('.filter-condition')||document.body).innerText.split('职位描述')[0].slice(0,1500);
@@ -104,7 +104,8 @@ async function collectJob(task,page,op,args,extract,diagnostic,guard) {
         const fields=[...top.matchAll(/(学历要求|工作经验|公司行业|薪资待遇|工作区域|公司规模|融资阶段|求职类型)\s*[（(](\d+)[)）]/g)];
         const options=document.querySelectorAll('.filter-condition .select-list a[ka^="sel-industry-"]');
         const industries=options.length?[...options].filter(e=>e.classList.contains('active')).map(e=>e.textContent.trim().slice(0,48)).slice(0,4):null;
-        return {city:(cities.length?cities:top.split(/\s+/)).some(s=>s===city||s===city+'市'),word:edits.some(e=>e.value===word),industries,
+        const labels = city_labels?.includes(city) ? city_labels : [city, city+'市'];
+        return {city:(cities.length?cities:top.split(/\s+/)).some(s=>labels.includes(s)),word:edits.some(e=>e.value===word),industries,
             filters:Object.fromEntries(fields.map(m=>[m[1],Number(m[2])]))};
     },args);
     const keys=new Set([...Object.keys(scope.filters),...Object.keys(args.filters)]);

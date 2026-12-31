@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 import httpx
 
+from utils import region_map
 from utils.logger import setup_module_logger
 from utils.settings import settings as _settings
 
@@ -162,52 +163,39 @@ class BrowserPool:
             except Exception:
                 continue
 
-        if search_input:
+        try:
+            if not search_input:
+                raise RuntimeError("智联未找到搜索框，无法确认搜索范围")
             search_input.clear()
             time.sleep(0.3)
             search_input.input(keyword)
             time.sleep(0.3)
             search_input.input(Keys.ENTER)
-            logger.info(f"已在搜索框输入 '{keyword}' 并回车")
             time.sleep(1)
 
-            # 选择城市（通过 UI 交互）
-            try:
-                self._page.listen.clear()
-                area_obj = self._page.ele(
-                    (By.XPATH, '//div[@class="content-s"]/div[1]'), timeout=3
-                )
-                if area_obj:
-                    area_obj.click()
-                    time.sleep(0.5)
-                    area_input = self._page.ele(
-                        (By.XPATH, '//div[@class="query-other-city"]/input'),
-                        timeout=3,
-                    )
-                    if area_input:
-                        city_name = self._resolve_city_name(city_id)
-                        if city_name:
-                            area_input.input(city_name)
-                            time.sleep(0.5)
-                            first_item = self._page.ele(
-                                (By.XPATH,
-                                 '//ul[@class="query-other-city__list"]/li[1]'),
-                                timeout=5,
-                            )
-                            if first_item:
-                                first_item.click()
-                                logger.info(f"已选择城市: {city_name}")
-                                time.sleep(0.5)
-            except Exception as exc:
-                logger.debug(f"城市选择失败（不影响搜索）: {exc}")
-
+            city_name = self._resolve_city_name(city_id)
+            if not city_name:
+                raise RuntimeError(f"智联浏览器无法核验城市编码 {city_id}")
+            area = self._page.ele((By.XPATH, '//div[@class="content-s"]/div[1]'), timeout=3)
+            area.click()
+            time.sleep(0.5)
+            area_input = self._page.ele(
+                (By.XPATH, '//div[@class="query-other-city"]/input'), timeout=3
+            )
+            area_input.input(city_name)
+            time.sleep(0.5)
+            items = self._page.eles(
+                (By.XPATH, '//ul[@class="query-other-city__list"]/li'), timeout=5
+            )
+            target = self._match_city_item(items, city_id)
+            # 丢弃输入关键词时按默认城市发出的响应。
+            self._page.listen.clear()
+            target.click()
+            time.sleep(0.5)
             self._scroll_page()
-        else:
-            logger.warning("所有搜索框选择器均未命中")
-            self._scroll_page()
-
-        packet = self._page.listen.wait(timeout=15)
-        self._page.listen.stop()
+            packet = self._page.listen.wait(timeout=15)
+        finally:
+            self._page.listen.stop()
 
         if packet and hasattr(packet, "response") and packet.response:
             body = packet.response.body
@@ -224,15 +212,16 @@ class BrowserPool:
         logger.warning("搜索框输入后 listen 仍未捕获 API 响应")
         return {"code": -1, "data": {"list": []}}
 
+    @staticmethod
+    def _match_city_item(items, city_id: str):
+        matches = [item for item in items if region_map.zhilian_id_for_city(item.text) == city_id]
+        if len(matches) != 1:
+            raise RuntimeError(f"智联浏览器无法唯一确定目标城市 {city_id}")
+        return matches[0]
+
     def _resolve_city_name(self, city_id: str) -> Optional[str]:
         """根据 cityId 反查城市名（用于 UI 选择城市）。"""
-        id_to_name = {
-            "530": "北京", "538": "上海", "765": "深圳", "763": "广州",
-            "801": "成都", "749": "杭州", "551": "天津", "600": "武汉",
-            "613": "南京", "635": "重庆", "653": "西安", "719": "长沙",
-            "736": "厦门", "702": "合肥", "854": "东莞",
-        }
-        return id_to_name.get(city_id)
+        return region_map.city_for_zhilian_id(city_id)
 
     def _extract_ssr_position_list(self) -> List[Dict[str, Any]]:
         """提取 __INITIAL_STATE__.positionList（纯中文关键词可 SSR）。"""
@@ -479,6 +468,12 @@ class CityResolver:
         self._cache: Dict[str, str] = {}
 
     async def resolve(self, name: str) -> Optional[str]:
+        # 旧版 provinces 参数可能是省名（如吉林），保留其原有省级解析语义。
+        province = region_map.province_for_city(name)
+        if province and province != name.strip():
+            city_id = region_map.zhilian_id_for_city(name)
+            if city_id or region_map.has_city_record(name):
+                return city_id
         if name in self._cache:
             return self._cache[name]
         base_url = _settings.ZHAOPIN_CITY_API_TEMPLATE.split("?")[0]

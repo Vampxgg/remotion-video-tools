@@ -34,6 +34,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from utils import region_map
 from utils.logger import setup_module_logger
 from utils.settings import settings as _settings
 from utils.filter_errors import InvalidIndustryFilter
@@ -149,25 +150,12 @@ def field_name(dim: str) -> Optional[str]:
 
 
 def _district_options(city: Optional[str]) -> Dict[str, str]:
-    """返回用于 district 维度映射的 {区县名: 码} 表。
-
-    有 city 上下文时优先取该城市的区县表（by_city，消歧重名区县如朝阳区/新华区）；
-    无 city 或该城市缺失时回退扁平 options（重名取首个，宽松兜底）。
-    city 名做尾缀归一化（去「市/地区/自治州」等），与后端传入的城市名对齐。
-    """
+    """指定城市时禁止退回全国扁平表，避免重名区县串城。"""
     info = _load().get("district") or {}
-    by_city: Dict[str, Dict[str, str]] = info.get("by_city") or {}
-    flat: Dict[str, str] = info.get("options") or {}
-    if city:
-        name = (city or "").strip()
-        for suf in ("特别行政区", "自治州", "地区", "盟", "市"):
-            if name.endswith(suf) and len(name) > len(suf):
-                name = name[: -len(suf)]
-                break
-        city_opts = by_city.get(name) or by_city.get((city or "").strip())
-        if city_opts:
-            return city_opts
-    return flat
+    if not city:
+        return info.get("options") or {}
+    by_city = info.get("by_city") or {}
+    return region_map.district_options(city, "boss", by_city)
 
 
 def _map_single(dim: str, token: str, options: Dict[str, str]) -> Optional[str]:

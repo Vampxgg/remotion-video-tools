@@ -5,12 +5,12 @@
     "zhilian": "https://dict.zhaopin.cn/dict/dictOpenService/getDict?dictNames=region_relation"
   },
   "counts": {
-    "cities": 526,
+    "cities": 472,
     "provinces": 34,
     "boss_cities": 373,
-    "zhilian_cities": 467,
-    "only_boss": 59,
-    "only_zhilian": 153
+    "zhilian_cities": 468,
+    "only_boss": 4,
+    "only_zhilian": 99
   },
   "provinces": [
     "上海",
@@ -156,13 +156,13 @@
     },
     "临夏": {
       "province": "甘肃",
-      "boss_code": null,
-      "zhilian_id": "876"
-    },
-    "临夏回族自治州": {
-      "province": "甘肃",
       "boss_code": 101161300,
-      "zhilian_id": null
+      "zhilian_id": "876",
+      "boss_name": "临夏回族自治州",
+      "aliases": [
+        "临夏回族自治州"
+      ],
+      "zhilian_name": "临夏"
     },
     "临汾": {
       "province": "山西",
@@ -182,7 +182,12 @@
     "临高": {
       "province": "海南",
       "boss_code": 101311300,
-      "zhilian_id": "10191"
+      "zhilian_id": "10191",
+      "aliases": [
+        "临高县"
+      ],
+      "boss_name": "临高",
+      "zhilian_name": "临高"
     },
     "丹东": {
       "province": "辽宁",
@@ -221,13 +226,13 @@
     },
     "乐东": {
       "province": "海南",
-      "boss_code": null,
-      "zhilian_id": "10196"
-    },
-    "乐东黎族自治县": {
-      "province": "海南",
       "boss_code": 101311600,
-      "zhilian_id": null
+      "zhilian_id": "10196",
+      "boss_name": "乐东黎族自治县",
+      "aliases": [
+        "乐东黎族自治县"
+      ],
+      "zhilian_name": "乐东"
     },
     "乐山": {
       "province": "四川",
@@ -254,15 +259,15 @@
       "boss_code": null,
       "zhilian_id": "2339"
     },
-    "五家渠": {
-      "province": "新疆",
-      "boss_code": 101131900,
-      "zhilian_id": null
-    },
     "五家渠市": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "10178"
+      "boss_code": 101131900,
+      "zhilian_id": "10178",
+      "boss_name": "五家渠",
+      "aliases": [
+        "五家渠"
+      ],
+      "zhilian_name": "五家渠市"
     },
     "五指山": {
       "province": "海南",
@@ -274,15 +279,15 @@
       "boss_code": 101220900,
       "zhilian_id": "678"
     },
-    "仙桃": {
-      "province": "湖北",
-      "boss_code": 101201400,
-      "zhilian_id": null
-    },
     "仙桃市": {
       "province": "湖北",
-      "boss_code": null,
-      "zhilian_id": "10168"
+      "boss_code": 101201400,
+      "zhilian_id": "10168",
+      "boss_name": "仙桃",
+      "aliases": [
+        "仙桃"
+      ],
+      "zhilian_name": "仙桃市"
     },
     "伊春": {
       "province": "黑龙江",
@@ -291,13 +296,13 @@
     },
     "伊犁": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "901"
-    },
-    "伊犁哈萨克自治州": {
-      "province": "新疆",
       "boss_code": 101130600,
-      "zhilian_id": null
+      "zhilian_id": "901",
+      "boss_name": "伊犁哈萨克自治州",
+      "aliases": [
+        "伊犁哈萨克自治州"
+      ],
+      "zhilian_name": "伊犁"
     },
     "佛山": {
       "province": "广东",
@@ -311,13 +316,13 @@
     },
     "保亭": {
       "province": "海南",
-      "boss_code": null,
-      "zhilian_id": "10193"
-    },
-    "保亭黎族苗族自治县": {
-      "province": "海南",
       "boss_code": 101311800,
-      "zhilian_id": null
+      "zhilian_id": "10193",
+      "boss_name": "保亭黎族苗族自治县",
+      "aliases": [
+        "保亭黎族苗族自治县"
+      ],
+      "zhilian_name": "保亭"
     },
     "保定": {
       "province": "河北",
@@ -341,13 +346,13 @@
     },
     "克孜勒苏柯尔克孜": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "898"
-    },
-    "克孜勒苏柯尔克孜自治州": {
-      "province": "新疆",
       "boss_code": 101131100,
-      "zhilian_id": null
+      "zhilian_id": "898",
+      "boss_name": "克孜勒苏柯尔克孜自治州",
+      "aliases": [
+        "克孜勒苏柯尔克孜自治州"
+      ],
+      "zhilian_name": "克孜勒苏柯尔克孜"
     },
     "克拉玛依": {
       "province": "新疆",
@@ -381,13 +386,13 @@
     },
     "凉山": {
       "province": "四川",
-      "boss_code": null,
-      "zhilian_id": "821"
-    },
-    "凉山彝族自治州": {
-      "province": "四川",
       "boss_code": 101272000,
-      "zhilian_id": null
+      "zhilian_id": "821",
+      "boss_name": "凉山彝族自治州",
+      "aliases": [
+        "凉山彝族自治州"
+      ],
+      "zhilian_name": "凉山"
     },
     "包头": {
       "province": "内蒙古",
@@ -481,13 +486,13 @@
     },
     "博尔塔拉": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "895"
-    },
-    "博尔塔拉蒙古自治州": {
-      "province": "新疆",
       "boss_code": 101130500,
-      "zhilian_id": null
+      "zhilian_id": "895",
+      "boss_name": "博尔塔拉蒙古自治州",
+      "aliases": [
+        "博尔塔拉蒙古自治州"
+      ],
+      "zhilian_name": "博尔塔拉"
     },
     "厦门": {
       "province": "福建",
@@ -517,7 +522,11 @@
     "台北": {
       "province": "台湾",
       "boss_code": null,
-      "zhilian_id": "10304"
+      "zhilian_id": "10304",
+      "aliases": [
+        "台北市"
+      ],
+      "zhilian_name": "台北"
     },
     "台州": {
       "province": "浙江",
@@ -544,15 +553,15 @@
       "boss_code": 101240600,
       "zhilian_id": "698"
     },
-    "吉林": {
-      "province": "吉林",
-      "boss_code": 101060200,
-      "zhilian_id": null
-    },
     "吉林市": {
       "province": "吉林",
-      "boss_code": null,
-      "zhilian_id": "614"
+      "boss_code": 101060200,
+      "zhilian_id": "614",
+      "boss_name": "吉林",
+      "aliases": [
+        "吉林"
+      ],
+      "zhilian_name": "吉林市"
     },
     "吐鲁番": {
       "province": "新疆",
@@ -591,13 +600,13 @@
     },
     "和田": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "900"
-    },
-    "和田地区": {
-      "province": "新疆",
       "boss_code": 101131300,
-      "zhilian_id": null
+      "zhilian_id": "900",
+      "boss_name": "和田地区",
+      "aliases": [
+        "和田地区"
+      ],
+      "zhilian_name": "和田"
     },
     "咸宁": {
       "province": "湖北",
@@ -636,13 +645,13 @@
     },
     "喀什": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "899"
-    },
-    "喀什地区": {
-      "province": "新疆",
       "boss_code": 101131200,
-      "zhilian_id": null
+      "zhilian_id": "899",
+      "boss_name": "喀什地区",
+      "aliases": [
+        "喀什地区"
+      ],
+      "zhilian_name": "喀什"
     },
     "嘉兴": {
       "province": "浙江",
@@ -669,15 +678,15 @@
       "boss_code": 101170400,
       "zhilian_id": "889"
     },
-    "图木舒克": {
-      "province": "新疆",
-      "boss_code": 101131800,
-      "zhilian_id": null
-    },
     "图木舒克市": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "10177"
+      "boss_code": 101131800,
+      "zhilian_id": "10177",
+      "boss_name": "图木舒克",
+      "aliases": [
+        "图木舒克"
+      ],
+      "zhilian_name": "图木舒克市"
     },
     "垫江县": {
       "province": "重庆",
@@ -691,13 +700,13 @@
     },
     "塔城": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "902"
-    },
-    "塔城地区": {
-      "province": "新疆",
       "boss_code": 101131400,
-      "zhilian_id": null
+      "zhilian_id": "902",
+      "boss_name": "塔城地区",
+      "aliases": [
+        "塔城地区"
+      ],
+      "zhilian_name": "塔城"
     },
     "大兴区": {
       "province": "北京",
@@ -706,13 +715,13 @@
     },
     "大兴安岭": {
       "province": "黑龙江",
-      "boss_code": null,
-      "zhilian_id": "634"
-    },
-    "大兴安岭地区": {
-      "province": "黑龙江",
       "boss_code": 101051300,
-      "zhilian_id": null
+      "zhilian_id": "634",
+      "boss_name": "大兴安岭地区",
+      "aliases": [
+        "大兴安岭地区"
+      ],
+      "zhilian_name": "大兴安岭"
     },
     "大同": {
       "province": "山西",
@@ -731,13 +740,13 @@
     },
     "大理": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "841"
-    },
-    "大理白族自治州": {
-      "province": "云南",
       "boss_code": 101291600,
-      "zhilian_id": null
+      "zhilian_id": "841",
+      "boss_name": "大理白族自治州",
+      "aliases": [
+        "大理白族自治州"
+      ],
+      "zhilian_name": "大理"
     },
     "大足区": {
       "province": "重庆",
@@ -759,15 +768,15 @@
       "boss_code": 101030100,
       "zhilian_id": "531"
     },
-    "天门": {
-      "province": "湖北",
-      "boss_code": 101201600,
-      "zhilian_id": null
-    },
     "天门市": {
       "province": "湖北",
-      "boss_code": null,
-      "zhilian_id": "10140"
+      "boss_code": 101201600,
+      "zhilian_id": "10140",
+      "boss_name": "天门",
+      "aliases": [
+        "天门"
+      ],
+      "zhilian_name": "天门市"
     },
     "太原": {
       "province": "山西",
@@ -837,7 +846,12 @@
     "定安": {
       "province": "海南",
       "boss_code": 101311000,
-      "zhilian_id": "10188"
+      "zhilian_id": "10188",
+      "aliases": [
+        "定安县"
+      ],
+      "boss_name": "定安",
+      "zhilian_name": "定安"
     },
     "定西": {
       "province": "甘肃",
@@ -902,7 +916,12 @@
     "屯昌": {
       "province": "海南",
       "boss_code": 101311100,
-      "zhilian_id": "10189"
+      "zhilian_id": "10189",
+      "aliases": [
+        "屯昌县"
+      ],
+      "boss_name": "屯昌",
+      "zhilian_name": "屯昌"
     },
     "山南": {
       "province": "西藏",
@@ -956,13 +975,13 @@
     },
     "巴音郭楞": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "896"
-    },
-    "巴音郭楞蒙古自治州": {
-      "province": "新疆",
       "boss_code": 101130400,
-      "zhilian_id": null
+      "zhilian_id": "896",
+      "boss_name": "巴音郭楞蒙古自治州",
+      "aliases": [
+        "巴音郭楞蒙古自治州"
+      ],
+      "zhilian_name": "巴音郭楞"
     },
     "常州": {
       "province": "江苏",
@@ -1026,13 +1045,13 @@
     },
     "延边": {
       "province": "吉林",
-      "boss_code": null,
-      "zhilian_id": "621"
-    },
-    "延边朝鲜族自治州": {
-      "province": "吉林",
       "boss_code": 101060900,
-      "zhilian_id": null
+      "zhilian_id": "621",
+      "boss_name": "延边朝鲜族自治州",
+      "aliases": [
+        "延边朝鲜族自治州"
+      ],
+      "zhilian_name": "延边"
     },
     "开封": {
       "province": "河南",
@@ -1076,13 +1095,13 @@
     },
     "德宏": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "842"
-    },
-    "德宏傣族景颇族自治州": {
-      "province": "云南",
       "boss_code": 101291300,
-      "zhilian_id": null
+      "zhilian_id": "842",
+      "boss_name": "德宏傣族景颇族自治州",
+      "aliases": [
+        "德宏傣族景颇族自治州"
+      ],
+      "zhilian_name": "德宏"
     },
     "德州": {
       "province": "山东",
@@ -1116,23 +1135,23 @@
     },
     "怒江": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "844"
-    },
-    "怒江傈僳族自治州": {
-      "province": "云南",
       "boss_code": 101291400,
-      "zhilian_id": null
+      "zhilian_id": "844",
+      "boss_name": "怒江傈僳族自治州",
+      "aliases": [
+        "怒江傈僳族自治州"
+      ],
+      "zhilian_name": "怒江"
     },
     "恩施": {
       "province": "湖北",
-      "boss_code": null,
-      "zhilian_id": "748"
-    },
-    "恩施土家族苗族自治州": {
-      "province": "湖北",
       "boss_code": 101201300,
-      "zhilian_id": null
+      "zhilian_id": "748",
+      "boss_name": "恩施土家族苗族自治州",
+      "aliases": [
+        "恩施土家族苗族自治州"
+      ],
+      "zhilian_name": "恩施"
     },
     "惠州": {
       "province": "广东",
@@ -1186,13 +1205,13 @@
     },
     "文山": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "838"
-    },
-    "文山壮族苗族自治州": {
-      "province": "云南",
       "boss_code": 101291100,
-      "zhilian_id": null
+      "zhilian_id": "838",
+      "boss_name": "文山壮族苗族自治州",
+      "aliases": [
+        "文山壮族苗族自治州"
+      ],
+      "zhilian_name": "文山"
     },
     "文昌": {
       "province": "海南",
@@ -1241,13 +1260,13 @@
     },
     "昌吉": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "894"
-    },
-    "昌吉回族自治州": {
-      "province": "新疆",
       "boss_code": 101130300,
-      "zhilian_id": null
+      "zhilian_id": "894",
+      "boss_name": "昌吉回族自治州",
+      "aliases": [
+        "昌吉回族自治州"
+      ],
+      "zhilian_name": "昌吉"
     },
     "昌平区": {
       "province": "北京",
@@ -1256,13 +1275,13 @@
     },
     "昌江": {
       "province": "海南",
-      "boss_code": null,
-      "zhilian_id": "10195"
-    },
-    "昌江黎族自治县": {
-      "province": "海南",
       "boss_code": 101311500,
-      "zhilian_id": null
+      "zhilian_id": "10195",
+      "boss_name": "昌江黎族自治县",
+      "aliases": [
+        "昌江黎族自治县"
+      ],
+      "zhilian_name": "昌江"
     },
     "昌都": {
       "province": "西藏",
@@ -1356,13 +1375,13 @@
     },
     "果洛": {
       "province": "青海",
-      "boss_code": null,
-      "zhilian_id": "883"
-    },
-    "果洛藏族自治州": {
-      "province": "青海",
       "boss_code": 101150600,
-      "zhilian_id": null
+      "zhilian_id": "883",
+      "boss_name": "果洛藏族自治州",
+      "aliases": [
+        "果洛藏族自治州"
+      ],
+      "zhilian_name": "果洛"
     },
     "枣庄": {
       "province": "山东",
@@ -1401,13 +1420,13 @@
     },
     "楚雄": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "836"
-    },
-    "楚雄彝族自治州": {
-      "province": "云南",
       "boss_code": 101291700,
-      "zhilian_id": null
+      "zhilian_id": "836",
+      "boss_name": "楚雄彝族自治州",
+      "aliases": [
+        "楚雄彝族自治州"
+      ],
+      "zhilian_name": "楚雄"
     },
     "榆林": {
       "province": "陕西",
@@ -1569,15 +1588,15 @@
       "boss_code": 101120700,
       "zhilian_id": "709"
     },
-    "济源": {
-      "province": "河南",
-      "boss_code": 101181800,
-      "zhilian_id": null
-    },
     "济源市": {
       "province": "河南",
-      "boss_code": null,
-      "zhilian_id": "10044"
+      "boss_code": 101181800,
+      "zhilian_id": "10044",
+      "boss_name": "济源",
+      "aliases": [
+        "济源"
+      ],
+      "zhilian_name": "济源市"
     },
     "浦东新区": {
       "province": "上海",
@@ -1591,23 +1610,23 @@
     },
     "海北": {
       "province": "青海",
-      "boss_code": null,
-      "zhilian_id": "880"
-    },
-    "海北藏族自治州": {
-      "province": "青海",
       "boss_code": 101150300,
-      "zhilian_id": null
+      "zhilian_id": "880",
+      "boss_name": "海北藏族自治州",
+      "aliases": [
+        "海北藏族自治州"
+      ],
+      "zhilian_name": "海北"
     },
     "海南州": {
       "province": "青海",
-      "boss_code": null,
-      "zhilian_id": "882"
-    },
-    "海南藏族自治州": {
-      "province": "青海",
       "boss_code": 101150500,
-      "zhilian_id": null
+      "zhilian_id": "882",
+      "boss_name": "海南藏族自治州",
+      "aliases": [
+        "海南藏族自治州"
+      ],
+      "zhilian_name": "海南州"
     },
     "海口": {
       "province": "海南",
@@ -1621,13 +1640,13 @@
     },
     "海西": {
       "province": "青海",
-      "boss_code": null,
-      "zhilian_id": "885"
-    },
-    "海西蒙古族藏族自治州": {
-      "province": "青海",
       "boss_code": 101150800,
-      "zhilian_id": null
+      "zhilian_id": "885",
+      "boss_name": "海西蒙古族藏族自治州",
+      "aliases": [
+        "海西蒙古族藏族自治州"
+      ],
+      "zhilian_name": "海西"
     },
     "涪陵区": {
       "province": "重庆",
@@ -1696,13 +1715,13 @@
     },
     "湘西": {
       "province": "湖南",
-      "boss_code": null,
-      "zhilian_id": "762"
-    },
-    "湘西土家族苗族自治州": {
-      "province": "湖南",
       "boss_code": 101251400,
-      "zhilian_id": null
+      "zhilian_id": "762",
+      "boss_name": "湘西土家族苗族自治州",
+      "aliases": [
+        "湘西土家族苗族自治州"
+      ],
+      "zhilian_name": "湘西"
     },
     "湛江": {
       "province": "广东",
@@ -1739,15 +1758,15 @@
       "boss_code": 101120600,
       "zhilian_id": "708"
     },
-    "潜江": {
-      "province": "湖北",
-      "boss_code": 101201500,
-      "zhilian_id": null
-    },
     "潜江市": {
       "province": "湖北",
-      "boss_code": null,
-      "zhilian_id": "10169"
+      "boss_code": 101201500,
+      "zhilian_id": "10169",
+      "boss_name": "潜江",
+      "aliases": [
+        "潜江"
+      ],
+      "zhilian_name": "潜江市"
     },
     "潮州": {
       "province": "广东",
@@ -1762,12 +1781,21 @@
     "澄迈": {
       "province": "海南",
       "boss_code": 101311200,
-      "zhilian_id": "10190"
+      "zhilian_id": "10190",
+      "aliases": [
+        "澄迈县"
+      ],
+      "boss_name": "澄迈",
+      "zhilian_name": "澄迈"
     },
     "澳门": {
       "province": "澳门",
       "boss_code": 101330100,
-      "zhilian_id": null
+      "zhilian_id": null,
+      "aliases": [
+        "澳门特别行政区"
+      ],
+      "boss_name": "澳门"
     },
     "濮阳": {
       "province": "河南",
@@ -1796,13 +1824,13 @@
     },
     "玉树": {
       "province": "青海",
-      "boss_code": null,
-      "zhilian_id": "884"
-    },
-    "玉树藏族自治州": {
-      "province": "青海",
       "boss_code": 101150700,
-      "zhilian_id": null
+      "zhilian_id": "884",
+      "boss_name": "玉树藏族自治州",
+      "aliases": [
+        "玉树藏族自治州"
+      ],
+      "zhilian_name": "玉树"
     },
     "玉溪": {
       "province": "云南",
@@ -1816,13 +1844,13 @@
     },
     "琼中": {
       "province": "海南",
-      "boss_code": null,
-      "zhilian_id": "10192"
-    },
-    "琼中黎族苗族自治县": {
-      "province": "海南",
       "boss_code": 101311900,
-      "zhilian_id": null
+      "zhilian_id": "10192",
+      "boss_name": "琼中黎族苗族自治县",
+      "aliases": [
+        "琼中黎族苗族自治县"
+      ],
+      "zhilian_name": "琼中"
     },
     "琼海": {
       "province": "海南",
@@ -1836,23 +1864,23 @@
     },
     "甘南": {
       "province": "甘肃",
-      "boss_code": null,
-      "zhilian_id": "877"
-    },
-    "甘南藏族自治州": {
-      "province": "甘肃",
       "boss_code": 101161400,
-      "zhilian_id": null
+      "zhilian_id": "877",
+      "boss_name": "甘南藏族自治州",
+      "aliases": [
+        "甘南藏族自治州"
+      ],
+      "zhilian_name": "甘南"
     },
     "甘孜": {
       "province": "四川",
-      "boss_code": null,
-      "zhilian_id": "820"
-    },
-    "甘孜藏族自治州": {
-      "province": "四川",
       "boss_code": 101272100,
-      "zhilian_id": null
+      "zhilian_id": "820",
+      "boss_name": "甘孜藏族自治州",
+      "aliases": [
+        "甘孜藏族自治州"
+      ],
+      "zhilian_name": "甘孜"
     },
     "白城": {
       "province": "吉林",
@@ -1867,17 +1895,17 @@
     "白杨市": {
       "province": "新疆",
       "boss_code": 101132700,
-      "zhilian_id": null
+      "zhilian_id": "659012"
     },
     "白沙": {
       "province": "海南",
-      "boss_code": null,
-      "zhilian_id": "10194"
-    },
-    "白沙黎族自治县": {
-      "province": "海南",
       "boss_code": 101311400,
-      "zhilian_id": null
+      "zhilian_id": "10194",
+      "boss_name": "白沙黎族自治县",
+      "aliases": [
+        "白沙黎族自治县"
+      ],
+      "zhilian_name": "白沙"
     },
     "白银": {
       "province": "甘肃",
@@ -1929,25 +1957,25 @@
       "boss_code": null,
       "zhilian_id": "2433"
     },
-    "石河子": {
-      "province": "新疆",
-      "boss_code": 101131600,
-      "zhilian_id": null
-    },
     "石河子市": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "10061"
-    },
-    "神农架": {
-      "province": "湖北",
-      "boss_code": 101201700,
-      "zhilian_id": null
+      "boss_code": 101131600,
+      "zhilian_id": "10061",
+      "boss_name": "石河子",
+      "aliases": [
+        "石河子"
+      ],
+      "zhilian_name": "石河子市"
     },
     "神农架林区": {
       "province": "湖北",
-      "boss_code": null,
-      "zhilian_id": "10179"
+      "boss_code": 101201700,
+      "zhilian_id": "10179",
+      "boss_name": "神农架",
+      "aliases": [
+        "神农架"
+      ],
+      "zhilian_name": "神农架林区"
     },
     "福州": {
       "province": "福建",
@@ -1976,13 +2004,13 @@
     },
     "红河": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "837"
-    },
-    "红河哈尼族彝族自治州": {
-      "province": "云南",
       "boss_code": 101291200,
-      "zhilian_id": null
+      "zhilian_id": "837",
+      "boss_name": "红河哈尼族彝族自治州",
+      "aliases": [
+        "红河哈尼族彝族自治州"
+      ],
+      "zhilian_name": "红河"
     },
     "绍兴": {
       "province": "浙江",
@@ -2121,13 +2149,13 @@
     },
     "西双版纳": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "840"
-    },
-    "西双版纳傣族自治州": {
-      "province": "云南",
       "boss_code": 101291000,
-      "zhilian_id": null
+      "zhilian_id": "840",
+      "boss_name": "西双版纳傣族自治州",
+      "aliases": [
+        "西双版纳傣族自治州"
+      ],
+      "zhilian_name": "西双版纳"
     },
     "西咸新区": {
       "province": "陕西",
@@ -2216,13 +2244,13 @@
     },
     "迪庆": {
       "province": "云南",
-      "boss_code": null,
-      "zhilian_id": "845"
-    },
-    "迪庆藏族自治州": {
-      "province": "云南",
       "boss_code": 101291500,
-      "zhilian_id": null
+      "zhilian_id": "845",
+      "boss_name": "迪庆藏族自治州",
+      "aliases": [
+        "迪庆藏族自治州"
+      ],
+      "zhilian_name": "迪庆"
     },
     "通化": {
       "province": "吉林",
@@ -2329,15 +2357,15 @@
       "boss_code": 101071100,
       "zhilian_id": "610"
     },
-    "铁门关": {
-      "province": "新疆",
-      "boss_code": 101132000,
-      "zhilian_id": null
-    },
     "铁门关市": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "10302"
+      "boss_code": 101132000,
+      "zhilian_id": "10302",
+      "boss_name": "铁门关",
+      "aliases": [
+        "铁门关"
+      ],
+      "zhilian_name": "铁门关市"
     },
     "铜仁": {
       "province": "贵州",
@@ -2446,58 +2474,58 @@
     },
     "阿克苏": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "897"
-    },
-    "阿克苏地区": {
-      "province": "新疆",
       "boss_code": 101131000,
-      "zhilian_id": null
+      "zhilian_id": "897",
+      "boss_name": "阿克苏地区",
+      "aliases": [
+        "阿克苏地区"
+      ],
+      "zhilian_name": "阿克苏"
     },
     "阿勒泰": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "903"
-    },
-    "阿勒泰地区": {
-      "province": "新疆",
       "boss_code": 101131500,
-      "zhilian_id": null
+      "zhilian_id": "903",
+      "boss_name": "阿勒泰地区",
+      "aliases": [
+        "阿勒泰地区"
+      ],
+      "zhilian_name": "阿勒泰"
     },
     "阿坝": {
       "province": "四川",
-      "boss_code": null,
-      "zhilian_id": "819"
-    },
-    "阿坝藏族羌族自治州": {
-      "province": "四川",
       "boss_code": 101271900,
-      "zhilian_id": null
+      "zhilian_id": "819",
+      "boss_name": "阿坝藏族羌族自治州",
+      "aliases": [
+        "阿坝藏族羌族自治州"
+      ],
+      "zhilian_name": "阿坝"
     },
     "阿拉善盟": {
       "province": "内蒙古",
       "boss_code": 101081200,
       "zhilian_id": "598"
     },
-    "阿拉尔": {
-      "province": "新疆",
-      "boss_code": 101131700,
-      "zhilian_id": null
-    },
     "阿拉尔市": {
       "province": "新疆",
-      "boss_code": null,
-      "zhilian_id": "10176"
+      "boss_code": 101131700,
+      "zhilian_id": "10176",
+      "boss_name": "阿拉尔",
+      "aliases": [
+        "阿拉尔"
+      ],
+      "zhilian_name": "阿拉尔市"
     },
     "阿里": {
       "province": "西藏",
-      "boss_code": null,
-      "zhilian_id": "852"
-    },
-    "阿里地区": {
-      "province": "西藏",
       "boss_code": 101140700,
-      "zhilian_id": null
+      "zhilian_id": "852",
+      "boss_name": "阿里地区",
+      "aliases": [
+        "阿里地区"
+      ],
+      "zhilian_name": "阿里"
     },
     "陇南": {
       "province": "甘肃",
@@ -2506,13 +2534,13 @@
     },
     "陵水": {
       "province": "海南",
-      "boss_code": null,
-      "zhilian_id": "10197"
-    },
-    "陵水黎族自治县": {
-      "province": "海南",
       "boss_code": 101311700,
-      "zhilian_id": null
+      "zhilian_id": "10197",
+      "boss_name": "陵水黎族自治县",
+      "aliases": [
+        "陵水黎族自治县"
+      ],
+      "zhilian_name": "陵水"
     },
     "随州": {
       "province": "湖北",
@@ -2567,7 +2595,11 @@
     "香港": {
       "province": "香港",
       "boss_code": 101320300,
-      "zhilian_id": null
+      "zhilian_id": null,
+      "aliases": [
+        "香港特别行政区"
+      ],
+      "boss_name": "香港"
     },
     "马鞍山": {
       "province": "安徽",
@@ -2606,13 +2638,13 @@
     },
     "黄南": {
       "province": "青海",
-      "boss_code": null,
-      "zhilian_id": "881"
-    },
-    "黄南藏族自治州": {
-      "province": "青海",
       "boss_code": 101150400,
-      "zhilian_id": null
+      "zhilian_id": "881",
+      "boss_name": "黄南藏族自治州",
+      "aliases": [
+        "黄南藏族自治州"
+      ],
+      "zhilian_name": "黄南"
     },
     "黄山": {
       "province": "安徽",
@@ -2636,23 +2668,23 @@
     },
     "黔东南": {
       "province": "贵州",
-      "boss_code": null,
-      "zhilian_id": "829"
-    },
-    "黔东南苗族侗族自治州": {
-      "province": "贵州",
       "boss_code": 101260700,
-      "zhilian_id": null
+      "zhilian_id": "829",
+      "boss_name": "黔东南苗族侗族自治州",
+      "aliases": [
+        "黔东南苗族侗族自治州"
+      ],
+      "zhilian_name": "黔东南"
     },
     "黔南": {
       "province": "贵州",
-      "boss_code": null,
-      "zhilian_id": "830"
-    },
-    "黔南布依族苗族自治州": {
-      "province": "贵州",
       "boss_code": 101260800,
-      "zhilian_id": null
+      "zhilian_id": "830",
+      "boss_name": "黔南布依族苗族自治州",
+      "aliases": [
+        "黔南布依族苗族自治州"
+      ],
+      "zhilian_name": "黔南"
     },
     "黔江区": {
       "province": "重庆",
@@ -2661,13 +2693,13 @@
     },
     "黔西南": {
       "province": "贵州",
-      "boss_code": null,
-      "zhilian_id": "827"
-    },
-    "黔西南布依族苗族自治州": {
-      "province": "贵州",
       "boss_code": 101260900,
-      "zhilian_id": null
+      "zhilian_id": "827",
+      "boss_name": "黔西南布依族苗族自治州",
+      "aliases": [
+        "黔西南布依族苗族自治州"
+      ],
+      "zhilian_name": "黔西南"
     },
     "齐齐哈尔": {
       "province": "黑龙江",

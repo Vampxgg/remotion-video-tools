@@ -174,7 +174,7 @@ class RegionSpec(BaseModel):
     city: str = Field(..., min_length=1, max_length=50, description="城市，例如 深圳")
     district: Optional[str] = Field(
         None,
-        description="区县/区域标注；仅用于结果地域回填与展示。若要按区县筛选，请用 "
+        description="区县/区域标注；仅用于请求展示。若要按区县筛选，请用 "
         "query.filters.district（智联/BOSS 均精准生效）",
     )
     platform_hints: RegionPlatformHints = Field(
@@ -667,28 +667,64 @@ def _industry_validation_error(payload, source, mapper) -> Optional[SourceRunRes
     return None
 
 
+def _district_error(payload, source, mapper, city: Optional[str]) -> Optional[SourceRunResult]:
+    """在城市范围内验证所有区县，防止未知名称透传或区县码覆盖到其他城市。"""
+    filters = payload.query.filters
+    if not filters or not filters.district:
+        return None
+    codes = mapper.map_value("district", filters.district, city)
+    if not codes:
+        return None
+    if city and set(codes.split(",")).issubset(mapper._district_options(city).values()):
+        return None
+    return SourceRunResult(
+        source=source, ok=False, error_code="invalid_district_filter", retryable=False,
+        error=f"无法在指定城市核验区县: {city or '未知城市'} / {filters.district}",
+    )
+
+
 async def _run_zhilian(payload: RegionJobSearchPayload) -> SourceRunResult:
     invalid = _industry_validation_error(payload, SourceName.ZHILIAN, zhilian_filters_util)
     if invalid is not None:
         return invalid
     city_name = payload.region.city
-    city_id = payload.region.platform_hints.zhilian_city_id
-    if city_id is None:
-        city_id = region_map.zhilian_id_for_city(city_name, payload.region.province)
+    hint = payload.region.platform_hints.zhilian_city_id
+    expected = region_map.zhilian_id_for_city(city_name, payload.region.province)
+    city_id = hint or expected
     try:
-        client = get_zhilian_client()
+        # 未收录的名称保留动态解析能力，已知单平台和省份冲突不能退到默认城市。
+        client = None
+        if not city_id and not region_map.has_city_record(city_name) and (
+            not region_map.province_for_city(city_name)
+            or region_map.province_for_city(city_name, payload.region.province)
+        ):
+            client = get_zhilian_client()
+            city_id = await _resolve_zhilian_city_id(client, city_name)
+            if city_id and region_map.city_for_zhilian_id(city_id):
+                city_id = None
+        if not city_id:
+            return SourceRunResult(
+                source=SourceName.ZHILIAN, ok=False, retryable=False,
+                error_code="zhilian_city_unresolved", error=f"无法解析智联城市编码: {city_name}",
+            )
+        filter_city = region_map.city_for_zhilian_id(city_id) if hint else city_name
+        invalid = _district_error(payload, SourceName.ZHILIAN, zhilian_filters_util, filter_city)
+        if invalid:
+            return invalid
+        if client is None:
+            client = get_zhilian_client()
         include_detail = payload.collection.detail_level == DetailLevel.DESCRIPTION
-        city_id_overrides = {city_name: city_id} if city_id else None
+        city_id_overrides = {city_name: city_id}
         # 全维度筛选：把业务语义 filters 映射为智联原生 {S_SOU_*: 码值}。
         # 映射逻辑不在此硬编码，统一走 utils.zhilian_filters（唯一 source of truth）。
-        # 传入 region.city 供 district 维度按城市消歧（重名区县如朝阳区/新华区）；
+        # 传入实际搜索城市供 district 维度按城市消歧（重名区县如朝阳区/新华区）；
         # district 映射为 S_SOU_WORK_CITY（区县复用城市字段），展开进直连 payload 时
         # 会覆盖城市码为区县码——这正是智联"选区县即按区县筛"的原生行为。
         zhilian_filters = None
         if payload.query.filters is not None:
             zhilian_filters = zhilian_filters_util.build_filters(
                 payload.query.filters.model_dump(),
-                payload.region.city,
+                filter_city,
             )
             if zhilian_filters:
                 logger.info(
@@ -706,8 +742,6 @@ async def _run_zhilian(payload: RegionJobSearchPayload) -> SourceRunResult:
             ),
             timeout=payload.collection.timeout_seconds,
         )
-        if city_id is None:
-            city_id = await _resolve_zhilian_city_id(client, city_name)
 
         raw_jobs = (raw_result or {}).get("jobs") or []
         summary = (raw_result or {}).get("summary") or {}
@@ -746,6 +780,8 @@ async def _run_zhilian(payload: RegionJobSearchPayload) -> SourceRunResult:
             )
 
         warnings = _empty_result_warnings(SourceName.ZHILIAN, jobs)
+        if hint and hint != expected:
+            warnings.append(f"请求 city={city_name} 与本地映射不一致或未收录，按显式编码 {hint} 查询")
         # 按维度粒度提示：智联不支持的维度（如 BOSS 专属的 stage 融资阶段）被
         # zhilian_filters 静默忽略，这里逐一列出，避免上层误以为已按该维过滤。
         # district（工作区域）智联已支持（复用 S_SOU_WORK_CITY，field_name 非 None），
@@ -917,6 +953,11 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
             retryable=False,
         )
 
+    filter_city = region_map.city_for_boss_code(city_code)
+    invalid = _district_error(payload, SourceName.BOSS_ZHIPIN, boss_filters_util, filter_city)
+    if invalid:
+        return invalid
+
     # 熔断优先：冷却期内不触碰浏览器 / BOSS 接口
     is_open, blocked_until, retry_after, reason = _boss_circuit.state()
     if is_open:
@@ -972,12 +1013,12 @@ async def _run_boss(payload: RegionJobSearchPayload) -> SourceRunResult:
         # 全维度筛选：把业务语义 filters 映射为 BOSS 原生 query 参数（degree/experience/
         # salary/scale/stage/jobType/industry/multiBusinessDistrict）。映射逻辑统一走
         # utils.boss_filters（唯一 source of truth）；BOSS 不支持的维度会被静默忽略。
-        # 传入 region.city 供 district 维度按城市消歧（重名区县如朝阳区/新华区）。
+        # 传入实际搜索城市供 district 维度按城市消歧（重名区县如朝阳区/新华区）。
         boss_filters = None
         if payload.query.filters is not None:
             boss_filters = boss_filters_util.build_filters(
                 payload.query.filters.model_dump(),
-                payload.region.city,
+                filter_city,
             )
             if boss_filters:
                 logger.info(
@@ -1167,7 +1208,9 @@ def _boss_city_hint_warnings(region: RegionSpec, city_code: Optional[int]) -> Li
     if not hint:
         return []
     expected = region_map.boss_code_for_city(region.city, region.province)
-    if expected is not None and hint != expected:
+    if expected is None:
+        return [f"请求 city={region.city} 与本地映射不一致或未收录，按显式编码 {hint} 查询"]
+    if hint != expected:
         return [
             f"请求 city={region.city} 但 boss_city_code={hint} 与之不一致"
             f"（{region.city} 应为 {expected}），返回数据按编码 {hint} 为准"
@@ -1260,8 +1303,8 @@ def _normalize_boss_job(raw: Dict[str, Any], *, payload: RegionJobSearchPayload)
         "salary": _salary_object(raw.get("salary")),
         "location": {
             **job["location"],
-            "city": raw.get("city") or payload.region.city,
-            "district": raw.get("district") or payload.region.district,
+            "city": raw.get("city") or None,
+            "district": raw.get("district") or None,
             "business_district": raw.get("business_district"),
             "gps": raw.get("gps"),
         },
@@ -1321,9 +1364,9 @@ def _base_job(
         "salary": _salary_object(None),
         "location": {
             "country": payload.region.country,
-            "province": payload.region.province,
-            "city": payload.region.city,
-            "district": payload.region.district,
+            "province": None,
+            "city": None,
+            "district": None,
             "business_district": None,
             "address": None,
             "gps": None,
@@ -1646,10 +1689,11 @@ def _job_fingerprints(job: Dict[str, Any]) -> List[str]:
     parts = [
         job.get("job_name"),
         company.get("name"),
-        location.get("city"),
+        region_map.canonical_city(location.get("city"), location.get("province")),
         salary.get("text"),
     ]
     if all(parts):
+        parts.append(location.get("district"))
         fingerprints.append("weak:" + "|".join(_norm(v) for v in parts))
     return fingerprints or [f"fallback:{id(job)}"]
 
@@ -1658,46 +1702,50 @@ def _norm(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "")).lower()
 
 
-def _split_zhilian_address(address: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """从智联 address（如 "厦门 思明 莲前"）解析 (district, business_district)。
-
-    约定格式为「城市 区 街道」，按空白切分：
-    - 第 2 段为 district，缺行政区后缀（区/县/市/旗）时补「区」；
-    - 第 3 段及之后为 business_district。
-    无法解析时返回 (None, None)。
-    """
-    if not address:
-        return None, None
-    parts = [p for p in re.split(r"\s+", address.strip()) if p]
-    if len(parts) < 2:
-        return None, None
+def _split_zhilian_address(
+    address: Optional[str],
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """只解析有明确城市的地址。区县简称必须在该城市内唯一匹配。"""
+    if not isinstance(address, str) or not address.strip():
+        return None, None, None
+    parts = re.split(r"[\s·•\-]+", address.strip())
+    city = region_map.canonical_city(parts[0])
+    if len(parts) > 1:
+        province = region_map.normalize_province(parts[0])
+        if region_map.province_for_city(parts[1]) == province and province != city:
+            parts = parts[1:]
+            city = region_map.canonical_city(parts[0])
+    # 直辖市下的区县在智联既有独立地区码，也出现在直属城市的区县表里。
+    province = region_map.province_for_city(city)
+    if province and city in zhilian_filters_util._district_options(province):
+        return province, city, parts[1] if len(parts) >= 2 else None
+    if not city or len(parts) < 2:
+        return city, None, None
+    districts = zhilian_filters_util._district_options(city)
     district = parts[1]
-    if district and district[-1] not in "区县市旗":
-        district = f"{district}区"
-    business_district = parts[2] if len(parts) >= 3 else None
-    return district, business_district
+    if district not in districts:
+        matches = [name for name in districts if name[:-1] == district and name[-1] in "区县市旗"]
+        if len(matches) != 1:
+            return city, None, None
+        district = matches[0]
+    return city, district, parts[2] if len(parts) >= 3 else None
 
 
 def _fill_region_fields(job: Dict[str, Any]) -> Dict[str, Any]:
-    """统一回填地域字段：province 兜底 + 智联 district/business_district 解析。
-
-    仅在字段为空时填充，不覆盖来源已有值。
-    """
+    """工作地点只来自岗位。搜索范围由 request.region 独立保留。"""
     location = job.get("location") or {}
+    if job.get("source") == SourceName.ZHILIAN.value:
+        city, district, business = _split_zhilian_address(location.get("address"))
+        if city and not location.get("city"):
+            location["city"] = city
+        if city and region_map.canonical_city(location.get("city")) == city:
+            if district and not location.get("district"):
+                location["district"] = district
+            if business and not location.get("business_district"):
+                location["business_district"] = business
 
     if not location.get("province"):
-        province = _province_for_city(location.get("city"), location.get("province"))
-        if province:
-            location["province"] = province
-
-    if job.get("source") == SourceName.ZHILIAN.value:
-        if not location.get("district"):
-            district, business_district = _split_zhilian_address(location.get("address"))
-            if district:
-                location["district"] = district
-            if business_district and not location.get("business_district"):
-                location["business_district"] = business_district
-
+        location["province"] = _province_for_city(location.get("city"))
     job["location"] = location
     return job
 
